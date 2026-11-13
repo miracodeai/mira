@@ -18,8 +18,8 @@ from mira.config import MiraConfig
 from mira.core.call_verification import (
     CALL_VERIFICATION_PASSES,
     PYTHON_CALL_PASS,
-    TYPESCRIPT_CALL_PASS,
     run_call_check,
+    run_local_compiler_checks,
 )
 from mira.core.chunker import chunk_files
 from mira.core.context import expand_context
@@ -2405,20 +2405,13 @@ class ReviewEngine:
                     "count": len(verified_comments),
                 }
             )
-        if (
-            local_snapshot is not None
-            and self.config.review.code_context
-            and self.config.review.typescript_call_verification
-        ):
-            from mira.core.ts_calls import check_calls
-
-            ts_comments = await run_call_check(
-                TYPESCRIPT_CALL_PASS,
-                check_calls(local_snapshot, diff_text, set(selected_paths)),
-                timeout=15,
+        if local_snapshot is not None and self.config.review.code_context:
+            compiler_checks = await run_local_compiler_checks(
+                self.config.review, local_snapshot, diff_text, set(selected_paths)
             )
-            audit.append({"stage": TYPESCRIPT_CALL_PASS, "count": len(ts_comments)})
-            verified_comments.extend(ts_comments)
+            for source_pass, comments in compiler_checks.items():
+                audit.append({"stage": source_pass, "count": len(comments)})
+                verified_comments.extend(comments)
         if verified_comments:
             verified_comments, _ = _drop_unanchorable_comments(
                 verified_comments, _diff_line_map(diff_text)

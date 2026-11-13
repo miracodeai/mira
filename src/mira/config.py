@@ -287,6 +287,7 @@ class ReviewConfig(BaseModel):
     code_context: bool = True
     python_call_verification: bool = False
     typescript_call_verification: bool = False
+    go_call_verification: bool = False
     context_token_budget: int = 8_000
     max_concurrent_chunks: int = Field(default=5, ge=1, le=20)
     # Review each chunk N times and keep only majority-vote findings.
