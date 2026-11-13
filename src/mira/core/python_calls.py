@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from unidiff import PatchSet
 from unidiff.patch import PatchedFile
 
+from mira.core.call_verification import PYTHON_CALL_PASS
 from mira.models import ReviewComment, Severity
 
 if TYPE_CHECKING:
@@ -22,7 +23,6 @@ if TYPE_CHECKING:
     from mira.index.context import SourceFetcher
 
 logger = logging.getLogger(__name__)
-SOURCE_PASS = "python-call"
 _MAX_FILES = 12
 _MAX_SOURCE_CHARS = 128_000
 _MAX_PAIRS = 16
@@ -105,7 +105,7 @@ class CheckedCall:
                 "Update this call or preserve a compatible signature."
             ),
             confidence=1.0,
-            source_pass=SOURCE_PASS,
+            source_pass=PYTHON_CALL_PASS,
         )
 
 

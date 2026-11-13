@@ -15,6 +15,12 @@ if TYPE_CHECKING:
 
 from mira.analysis.severity import classify_severity
 from mira.config import MiraConfig
+from mira.core.call_verification import (
+    CALL_VERIFICATION_PASSES,
+    PYTHON_CALL_PASS,
+    TYPESCRIPT_CALL_PASS,
+    run_call_check,
+)
 from mira.core.chunker import chunk_files
 from mira.core.context import expand_context
 from mira.core.diff_parser import parse_diff
@@ -31,7 +37,7 @@ from mira.core.passes import (
     self_critique,
 )
 from mira.core.priority import rank_files
-from mira.core.python_calls import SOURCE_PASS, CheckedCall, check_python_calls
+from mira.core.python_calls import CheckedCall, check_python_calls
 from mira.core.threads import (
     resolve_verified_threads,
     short_thread_description,
@@ -1918,23 +1924,21 @@ class ReviewEngine:
                     if f == full_files[f.path]
                 }
                 fetcher, tree_paths = python_source
-                try:
-                    checked_calls = await _asyncio.wait_for(
-                        check_python_calls(
-                            diff_text,
-                            chunk_by_path,
-                            tree_paths,
-                            fetcher,
-                            unchanged_importers=(
-                                local_snapshot.unchanged_importers
-                                if local_snapshot is not None
-                                else None
-                            ),
+                checked_calls = await run_call_check(
+                    PYTHON_CALL_PASS,
+                    check_python_calls(
+                        diff_text,
+                        chunk_by_path,
+                        tree_paths,
+                        fetcher,
+                        unchanged_importers=(
+                            local_snapshot.unchanged_importers
+                            if local_snapshot is not None
+                            else None
                         ),
-                        timeout=5,
-                    )
-                except Exception as exc:
-                    logger.debug("Python call verification unavailable: %s", exc)
+                    ),
+                    timeout=5,
+                )
 
         learned_rules: list[str] = []
         custom_rules: list[dict[str, str]] = []
@@ -2396,10 +2400,28 @@ class ReviewEngine:
         if checked_calls:
             audit.append(
                 {
-                    "stage": SOURCE_PASS,
+                    "stage": PYTHON_CALL_PASS,
                     "checked": len(checked_calls),
                     "count": len(verified_comments),
                 }
+            )
+        if (
+            local_snapshot is not None
+            and self.config.review.code_context
+            and self.config.review.typescript_call_verification
+        ):
+            from mira.core.ts_calls import check_calls
+
+            ts_comments = await run_call_check(
+                TYPESCRIPT_CALL_PASS,
+                check_calls(local_snapshot, diff_text, set(selected_paths)),
+                timeout=15,
+            )
+            audit.append({"stage": TYPESCRIPT_CALL_PASS, "count": len(ts_comments)})
+            verified_comments.extend(ts_comments)
+        if verified_comments:
+            verified_comments, _ = _drop_unanchorable_comments(
+                verified_comments, _diff_line_map(diff_text)
             )
         all_comments = verified_comments + [classify_severity(c) for c in all_comments]
 
@@ -2426,7 +2448,9 @@ class ReviewEngine:
         # filter can't, since confidence scores are LLM-generated too. Pass
         # the team's documented preferences so the critic doesn't strip
         # findings that enforce them as "style nits".
-        critique_candidates = [c for c in final_comments if c.source_pass != SOURCE_PASS]
+        critique_candidates = [
+            c for c in final_comments if c.source_pass not in CALL_VERIFICATION_PASSES
+        ]
         if critique_candidates and self.config.review.self_critique:
             # A dependency finding can land on a manifest that lost the size
             # cull and so isn't in `filtered`. The critic grades on the hunk
@@ -2448,7 +2472,9 @@ class ReviewEngine:
                 if len(critique_candidates) == len(final_comments):
                     final_comments = critiqued
                 else:
-                    proved = [c for c in final_comments if c.source_pass == SOURCE_PASS]
+                    proved = [
+                        c for c in final_comments if c.source_pass in CALL_VERIFICATION_PASSES
+                    ]
                     final_comments = sorted(
                         proved + critiqued, key=lambda c: (c.severity, c.confidence), reverse=True
                     )

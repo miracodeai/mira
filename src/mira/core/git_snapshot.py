@@ -131,6 +131,31 @@ class GitSnapshot:
                 unchanged.append(path)
         return unchanged[:6]
 
+    async def base_source(self, path: str) -> str | None:
+        """Read a bounded regular-file blob from the pinned merge base."""
+        listing = await asyncio.to_thread(
+            self._git,
+            "--literal-pathspecs",
+            "ls-tree",
+            "--full-tree",
+            "-lz",
+            self._base,
+            "--",
+            path,
+        )
+        if not listing:
+            return None
+        metadata, name = listing.rstrip(b"\0").split(b"\t", 1)
+        mode, _, oid, size = metadata.split()
+        if (
+            name.decode("utf-8", errors="surrogateescape") != path
+            or mode not in (b"100644", b"100755")
+            or not size.isdigit()
+            or int(size) > _MAX_SOURCE_BYTES
+        ):
+            return None
+        return await self._read_blob(path, oid.decode("ascii"))
+
     async def fetch(self, path: str) -> str | None:
         """Read a committed regular file by its exact tree path."""
         oid = self._blobs.get(path)

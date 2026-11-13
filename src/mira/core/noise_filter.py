@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from mira.config import FilterConfig
-from mira.core.python_calls import SOURCE_PASS
+from mira.core.call_verification import CALL_VERIFICATION_PASSES
 from mira.models import ReviewComment, Severity
 
 # Comments of one category anchored this close in the same file, whose text
@@ -59,7 +59,7 @@ def _is_duplicate(
       `open()` call — so different categories are kept apart)
     - Same file + non-overlapping lines but near-identical titles (>= title_threshold)
     """
-    if SOURCE_PASS in (a.source_pass, b.source_pass):
+    if a.source_pass in CALL_VERIFICATION_PASSES or b.source_pass in CALL_VERIFICATION_PASSES:
         return a.source_pass == b.source_pass and (a.path, a.line) == (b.path, b.line)
 
     title_sim = _jaccard_similarity(a.title, b.title)
