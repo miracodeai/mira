@@ -37,6 +37,7 @@ from mira.core.threads import (
     thread_severity,
     thread_title,
 )
+from mira.core.verdict import decide_verdict
 from mira.exceptions import MiraError, ResponseParseError, StructuredOutputError
 from mira.index.context import SourceFetcher, build_code_context
 from mira.index.manifests import _is_lockfile_path, is_manifest
@@ -751,6 +752,41 @@ class ReviewEngine:
             parts.append("security pass failed")
         return " · ".join(parts)
 
+    async def _submit_verdict(self, pr_info: PRInfo, result: ReviewResult) -> None:
+        """Submit an approve / request-changes review event, when opted in."""
+        if self.provider is None or self.config.review.verdict.mode == "off":
+            return
+
+        try:
+            human_states = await self.provider.get_review_states(pr_info)
+        except Exception as exc:
+            logger.warning("Skipping the verdict on %s — review states: %s", pr_info.url, exc)
+            return
+        verdict = decide_verdict(
+            result,
+            self.config,
+            pr_info,
+            self.bot_name or "",
+            human_states=human_states,
+        )
+        if verdict is None:
+            return
+
+        if self.dry_run:
+            logger.info(
+                "Dry run: would submit %s on %s (%s)", verdict.event, pr_info.url, verdict.reason
+            )
+            return
+
+        submitted = await self.provider.submit_verdict(pr_info, verdict.event, verdict.body)
+        logger.info(
+            "Verdict %s on %s: %s (%s)",
+            verdict.event,
+            pr_info.url,
+            "submitted" if submitted else "refused by platform",
+            verdict.reason,
+        )
+
     async def _finish_check(
         self, pr_info: PRInfo, run_id: int | None, status_key: str, result: ReviewResult | None
     ) -> None:
@@ -1367,6 +1403,11 @@ class ReviewEngine:
             )
         else:
             logger.info("No code suggestions for PR %s", pr_info.url)
+
+        try:
+            await self._submit_verdict(pr_info, result)
+        except Exception as exc:
+            logger.warning("Verdict submission failed for %s: %s", pr_info.url, exc)
 
         result.thread_decisions = thread_decisions
 

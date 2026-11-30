@@ -51,6 +51,21 @@ class BaseProvider(abc.ABC):
         link human replies back to the exact comment they answer.
         """
 
+    async def submit_verdict(self, pr_info: PRInfo, event: str, body: str) -> bool:
+        """Submit APPROVE / REQUEST_CHANGES. Default no-op; GitHub overrides.
+
+        Returns True when the platform recorded the verdict.
+        """
+        return False
+
+    async def get_review_states(self, pr_info: PRInfo) -> dict[str, str]:
+        """Latest review state per reviewer login (e.g. CHANGES_REQUESTED).
+
+        Empty dict when unknown. Callers that must not approve over a human
+        should treat a raised error as "unknown", not as "{}".
+        """
+        return {}
+
     @abc.abstractmethod
     async def post_comment(self, pr_info: PRInfo, body: str) -> None:
         """Post a top-level comment on a pull request."""

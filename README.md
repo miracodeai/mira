@@ -222,6 +222,23 @@ llm:
   indexing_temperature: omit
 ```
 
+### Review verdict (Approve / Request changes)
+
+By default Mira only comments. Set `review.verdict` in the deployment `mira.yaml` to also submit a real GitHub review event:
+
+```yaml
+review:
+  verdict:
+    mode: "approve"             # off (default) | approve | request_changes
+    approve_max_severity: "suggestion"
+    approve_min_confidence: 4   # the walkthrough's own 1-5 merge-readiness score
+    require_all_files_reviewed: true
+```
+
+Two independent conditions gate an approval: no finding above the severity ceiling, and a walkthrough confidence at or above the floor. Mira never approves a diff it only partly read, a PR where a human has requested changes, or its own pull requests. `request_changes` is a separate opt-in because a rejection blocks the merge button, while an approval is a signal a human can dismiss.
+
+Verdict settings are deployment-controlled: a per-repo `.mira.yaml` cannot set them.
+
 ## Development
 
 ```bash
