@@ -613,6 +613,59 @@ class GitHubProvider(BaseProvider):
         except Exception as e:
             raise ProviderError(f"Failed to post review: {e}") from e
 
+    async def submit_verdict(self, pr_info: PRInfo, event: str, body: str) -> bool:
+        """Submit APPROVE / REQUEST_CHANGES as a standalone review event."""
+        token = await self._resolve_token()
+        gh = self._make_client(token)
+
+        @_retry_transient
+        def _submit() -> bool:
+            gh_repo = gh.get_repo(f"{pr_info.owner}/{pr_info.repo}")
+            pr = gh_repo.get_pull(pr_info.number)
+            try:
+                pr.create_review(body=body, event=event)
+                return True
+            except GithubException as exc:
+                if exc.status == 422:
+                    logger.warning("GitHub refused %s on %s: %s", event, pr_info.url, exc.data)
+                    return False
+                raise
+
+        try:
+            return await asyncio.to_thread(_submit)
+        except Exception as e:
+            logger.warning("Failed to submit %s verdict on %s: %s", event, pr_info.url, e)
+            return False
+
+    async def get_review_states(self, pr_info: PRInfo) -> dict[str, str]:
+        """Latest non-comment review state per reviewer login."""
+        token = await self._resolve_token()
+        gh = self._make_client(token)
+
+        @_retry_transient
+        def _states() -> dict[str, str]:
+            gh_repo = gh.get_repo(f"{pr_info.owner}/{pr_info.repo}")
+            pr = gh_repo.get_pull(pr_info.number)
+            latest: dict[str, str] = {}
+            for review in pr.get_reviews():
+                login = getattr(review.user, "login", "") or ""
+                if not login:
+                    continue
+                state = (review.state or "").upper()
+                if state == "DISMISSED":
+                    latest.pop(login, None)
+                    continue
+                if state in {"COMMENTED", "PENDING"}:
+                    continue
+                latest[login] = state
+            return latest
+
+        try:
+            return await asyncio.to_thread(_states)
+        except Exception as e:
+            logger.debug("Could not read review states for %s: %s", pr_info.url, e)
+            raise ProviderError(f"Failed to read review states: {e}") from e
+
     async def post_comment(self, pr_info: PRInfo, body: str) -> None:
         token = await self._resolve_token()
         gh = self._make_client(token)
