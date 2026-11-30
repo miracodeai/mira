@@ -174,6 +174,32 @@ class TestLoadConfig:
         assert config.llm.codex_command == "/trusted/bin/codex"
         assert config.llm.codex_home == "/trusted/codex-home"
 
+    def test_repo_config_cannot_set_review_verdict(self, tmp_path: Path):
+        repo_file = tmp_path / ".mira.yaml"
+        repo_file.write_text(
+            "review:\n"
+            "  verdict:\n"
+            "    mode: approve\n"
+            "    approve_max_severity: blocker\n"
+            "    approve_min_confidence: 1\n"
+            "  review_on_synchronize: false\n"
+        )
+
+        config = load_config(repo_file)
+
+        assert config.review.verdict.mode == "off"
+        assert config.review.verdict.approve_min_confidence == 4
+        # Unrelated review settings from the same file still apply.
+        assert config.review.review_on_synchronize is False
+
+    def test_trusted_config_can_set_review_verdict(self, tmp_path: Path):
+        config_file = tmp_path / "deployment.yaml"
+        config_file.write_text("review:\n  verdict:\n    mode: approve\n")
+
+        config = load_config(config_file, trust_execution_settings=True)
+
+        assert config.review.verdict.mode == "approve"
+
     def test_overrides(self, sample_config_path: Path):
         config = load_config(sample_config_path, {"llm.model": "anthropic/claude-3-haiku"})
         assert config.llm.model == "anthropic/claude-3-haiku"
