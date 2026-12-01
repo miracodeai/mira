@@ -110,19 +110,30 @@ class LLMConfig(BaseModel):
     grok_home: str | None = None
     grok_timeout_seconds: int = Field(default=900, gt=0)
     grok_max_concurrency: int = Field(default=2, ge=1)
-    # Cross-provider failover. Calls that fail here are re-issued to `failover`;
-    # provider-side failures (rate limit, outage, auth, timeout) also skip this
-    # provider for `failover_cooldown_seconds`. Retries here are capped at
-    # `failover_primary_max_retries` so long retry loops don't delay failover.
-    failover: LLMConfig | None = None
+    # Cross-provider failover chain. Calls that fail here are re-issued to each
+    # `failover` entry in order until one succeeds; provider-side failures (rate
+    # limit, outage, auth, timeout) also skip a provider for
+    # `failover_cooldown_seconds`. Retries on every tier but the last are capped
+    # at `failover_primary_max_retries` so long retry loops don't delay failover.
+    # A single mapping is accepted for backward compatibility.
+    failover: list[LLMConfig] = Field(default_factory=list)
     failover_cooldown_seconds: int = Field(default=600, ge=0)
     failover_primary_max_retries: int = Field(default=1, ge=1)
 
+    @field_validator("failover", mode="before")
+    @classmethod
+    def _coerce_failover(cls, v: Any) -> Any:
+        if v is None:
+            return []
+        if isinstance(v, (dict, LLMConfig)):
+            return [v]
+        return v
+
     @field_validator("failover")
     @classmethod
-    def _validate_failover(cls, v: LLMConfig | None) -> LLMConfig | None:
-        if v is not None and v.failover is not None:
-            raise ValueError("llm.failover cannot itself define a failover")
+    def _validate_failover(cls, v: list[LLMConfig]) -> list[LLMConfig]:
+        if any(tier.failover for tier in v):
+            raise ValueError("an llm.failover entry cannot itself define a failover")
         return v
 
     @field_validator("base_url")

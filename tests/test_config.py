@@ -190,11 +190,38 @@ class TestLoadConfig:
 
         config = load_config(config_file, trust_execution_settings=True)
 
-        assert config.llm.failover is not None
-        assert config.llm.failover.provider == "claude-cli"
-        assert config.llm.failover.model == "sonnet"
-        assert config.llm.failover.max_context_tokens == 200000
+        [failover] = config.llm.failover
+        assert failover.provider == "claude-cli"
+        assert failover.model == "sonnet"
+        assert failover.max_context_tokens == 200000
         assert config.llm.failover_cooldown_seconds == 300
+
+    def test_failover_accepts_an_ordered_chain(self, tmp_path: Path):
+        config_file = tmp_path / "deployment.yaml"
+        config_file.write_text(
+            "llm:\n"
+            "  provider: claude-cli\n"
+            "  model: claude-sonnet-5-5\n"
+            "  failover:\n"
+            "    - base_url: https://api.z.ai/api/coding/paas/v4\n"
+            "      api_key_env: ZAI_API_KEY\n"
+            "      model: glm-5.3-flash\n"
+            "    - base_url: https://api.x.ai/v1\n"
+            "      api_key_env: XAI_API_KEY\n"
+            "      model: grok-4.7\n"
+        )
+
+        config = load_config(config_file, trust_execution_settings=True)
+
+        assert [tier.model for tier in config.llm.failover] == ["glm-5.3-flash", "grok-4.7"]
+
+    def test_failover_null_means_no_chain(self, tmp_path: Path):
+        config_file = tmp_path / "deployment.yaml"
+        config_file.write_text("llm:\n  failover: null\n")
+
+        config = load_config(config_file, trust_execution_settings=True)
+
+        assert config.llm.failover == []
 
     def test_failover_cannot_nest(self, tmp_path: Path):
         config_file = tmp_path / "deployment.yaml"
@@ -340,9 +367,9 @@ class TestGlobalDefaults:
         assert config.llm.api_key_env == "ZAI_API_KEY"
         assert config.llm.claude_command == "claude"
         assert config.llm.failover_cooldown_seconds == 600
-        assert config.llm.failover is not None
-        assert config.llm.failover.provider == "claude-cli"
-        assert config.llm.failover.codex_command == "codex"
+        [failover] = config.llm.failover
+        assert failover.provider == "claude-cli"
+        assert failover.codex_command == "codex"
 
     def test_repo_config_cannot_override_command_policy(self, tmp_path: Path):
         global_file = tmp_path / "mira.yaml"

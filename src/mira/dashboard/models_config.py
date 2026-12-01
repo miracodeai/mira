@@ -216,18 +216,21 @@ def llm_config_for(purpose: str, base: LLMConfig, *, use_dashboard: bool = True)
         db_temperature,
         label=purpose.capitalize(),
     )
-    if base.failover is None:
+    if not base.failover:
         return resolved
-    failover = _resolve_for_purpose(
-        purpose,
-        base.failover,
-        None,
-        None,
-        None,
-        None,
-        None,
-        label=f"{purpose.capitalize()} failover",
-    )
+    failover = [
+        _resolve_for_purpose(
+            purpose,
+            tier,
+            None,
+            None,
+            None,
+            None,
+            None,
+            label=f"{purpose.capitalize()} failover {position}",
+        )
+        for position, tier in enumerate(base.failover, start=1)
+    ]
     return resolved.model_copy(update={"failover": failover})
 
 

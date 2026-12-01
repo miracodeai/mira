@@ -11,19 +11,25 @@ def create_llm(config: LLMConfig) -> LLMProviderProtocol:
     """Create the appropriate LLM provider based on config.provider.
 
     Returns an instance satisfying LLMProviderProtocol. When ``config.failover``
-    is set, returns a ``TieredProvider`` that fails over from this provider to it.
+    is non-empty, returns a ``TieredProvider`` that fails over from this provider
+    through each failover entry in order.
     """
-    if config.failover is not None:
+    if config.failover:
         from mira.llm.tiered import TieredProvider
 
+        cap = config.failover_primary_max_retries
         primary = config.model_copy(
-            update={
-                "failover": None,
-                "max_retries": min(config.max_retries, config.failover_primary_max_retries),
-            }
+            update={"failover": [], "max_retries": min(config.max_retries, cap)}
         )
+        chain = [primary]
+        for index, tier in enumerate(config.failover):
+            # Only the last tier keeps its full retry budget: every earlier one
+            # has somewhere to fail over to.
+            if index + 1 < len(config.failover):
+                tier = tier.model_copy(update={"max_retries": min(tier.max_retries, cap)})
+            chain.append(tier)
         return TieredProvider(
-            [(primary, create_llm(primary)), (config.failover, create_llm(config.failover))],
+            [(tier, create_llm(tier)) for tier in chain],
             cooldown_seconds=config.failover_cooldown_seconds,
         )
 

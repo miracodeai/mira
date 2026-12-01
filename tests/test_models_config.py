@@ -112,12 +112,12 @@ class TestLlmConfigForFailover:
 
         assert config.model == "glm-5.2"
         assert config.reasoning_effort == "high"
-        assert config.failover is not None
-        assert config.failover.model == "opus"
+        [failover] = config.failover
+        assert failover.model == "opus"
         # Upstream applies DEFAULT_REVIEW_REASONING_EFFORT ('medium') to the
         # failover tier; the isolation property is that it must NOT inherit the
         # dashboard's review override ('high').
-        assert config.failover.reasoning_effort == "medium"
+        assert failover.reasoning_effort == "medium"
 
     def test_failover_resolves_its_own_indexing_model(self):
         base = LLMConfig(
@@ -127,5 +127,5 @@ class TestLlmConfigForFailover:
         with patch("mira.dashboard.api._app_db", None):
             config = llm_config_for("indexing", base)
 
-        assert config.failover is not None
-        assert config.failover.model == "haiku"
+        [failover] = config.failover
+        assert failover.model == "haiku"

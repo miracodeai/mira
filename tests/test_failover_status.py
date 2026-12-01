@@ -23,7 +23,7 @@ WITH_FAILOVER = PRIMARY.model_copy(
     update={
         "failover_cooldown_seconds": 600,
         "failover_primary_max_retries": 1,
-        "failover": LLMConfig(provider="claude-cli", model="sonnet"),
+        "failover": [LLMConfig(provider="claude-cli", model="sonnet")],
     }
 )
 
