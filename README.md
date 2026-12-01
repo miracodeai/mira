@@ -340,6 +340,32 @@ are deployment-only, as are `base_url` and `api_key_env`: repository
 `.mira.yaml` files cannot set them. Automated use draws on the subscription's
 usage limits; `claude_max_concurrency` caps how many CLI processes run at once.
 
+### grok CLI
+
+`provider: "grok-cli"` serves Grok through xAI's `grok` CLI, signed in to
+grok.com instead of using an `XAI_API_KEY`. Sign in once with
+`grok login --device-code` (or `grok login` where a browser is available) and
+point `grok_home` at the directory holding that `auth.json`:
+
+```yaml
+llm:
+  provider: "grok-cli"
+  model: "grok-4.7"
+  grok_home: "/workspace-grok-home"   # default: $GROK_HOME, then ~/.grok
+  grok_command: "grok"                # optional
+  grok_timeout_seconds: 900           # optional
+  grok_max_concurrency: 2             # optional
+```
+
+Each call copies only `auth.json` into a private temporary `GROK_HOME`, so no
+user config, MCP servers, hooks, plugins, memory or sessions are loaded, and
+runs `grok --prompt-file … --output-format json` for one turn in an empty
+directory with every built-in tool removed and web search, subagents and memory
+off. grok.com access tokens last a few hours, and refreshed logins are written
+back to `grok_home/auth.json` the same way as for Codex, so mount that directory
+writable and give Mira its own login rather than sharing your personal
+`~/.grok`. All `grok_*` settings are deployment-only.
+
 ## Configuration
 
 `mira.yaml` (loaded via `--config`) holds deployment-wide defaults. Drop a `.mira.yaml` in any repo — or use the dashboard — to override per-repo; both deep-merge over `mira.yaml` for that repo only:

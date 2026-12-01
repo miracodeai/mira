@@ -169,7 +169,22 @@ class CodexAuthSync:
     Construct it after copying the source into the runtime Codex home, call
     :meth:`start` before launching Codex, run :meth:`watch` alongside it, and
     call :meth:`close` once Codex has exited, however the run ended.
+
+    Other CLIs with rotating OAuth refresh tokens subclass it and override the
+    login-format hooks below.
     """
+
+    label = "Codex"
+    login_command = "codex login"
+    refresh_window = CODEX_REFRESH_WINDOW
+
+    @staticmethod
+    def may_refresh_within(auth: dict[str, Any] | None, horizon: timedelta) -> bool:
+        return may_refresh_within(auth, horizon)
+
+    @staticmethod
+    def is_newer_login(candidate: dict[str, Any], current: dict[str, Any] | None) -> bool:
+        return is_newer_login(candidate, current)
 
     def __init__(self, source: Path, runtime: Path) -> None:
         # Write through a symlinked auth.json instead of replacing the link.
@@ -186,9 +201,9 @@ class CodexAuthSync:
 
     async def start(self, horizon: timedelta) -> None:
         """Wait for the refresh lease if Codex may refresh the login within ``horizon``."""
-        if not may_refresh_within(load_login(self._seen), horizon):
+        if not self.may_refresh_within(load_login(self._seen), horizon):
             return
-        deadline = time.monotonic() + (horizon + CODEX_REFRESH_WINDOW).total_seconds()
+        deadline = time.monotonic() + (horizon + self.refresh_window).total_seconds()
         self._lease_fd = await self._acquire_lease(deadline)
         if self._lease_fd is None:
             return
@@ -197,7 +212,7 @@ class CodexAuthSync:
             # A run that held the lease before us saved a refreshed login; start from it.
             write_private(self.runtime, current)
             self._seen = current
-        if not may_refresh_within(load_login(self._seen), horizon):
+        if not self.may_refresh_within(load_login(self._seen), horizon):
             self._release_lease()
 
     async def watch(self) -> None:
@@ -234,10 +249,11 @@ class CodexAuthSync:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX)
             elif fcntl is not None:
                 raise PermissionError(f"cannot create {self._write_lock.name}")
-            if not is_newer_login(candidate, load_login(_read(self.source))):
+            if not self.is_newer_login(candidate, load_login(_read(self.source))):
                 logger.info(
-                    "Not saving the Codex login refreshed during this run: %s holds a newer "
+                    "Not saving the %s login refreshed during this run: %s holds a newer "
                     "login or a different account",
+                    self.label,
                     self.source,
                 )
                 return False
@@ -246,17 +262,21 @@ class CodexAuthSync:
             _warn_once(
                 self.source,
                 "write",
-                "Codex refreshed its login but Mira could not save it to %s (%s). Later Codex "
-                "runs will fail until `codex login` is run again. Mount the Codex home "
+                "%s refreshed its login but Mira could not save it to %s (%s). Later %s "
+                "runs will fail until `%s` is run again. Mount the %s home "
                 "directory writable.",
+                self.label,
                 self.source,
                 exc.strerror or exc,
+                self.label,
+                self.login_command,
+                self.label,
             )
             return False
         finally:
             if lock_fd is not None:
                 os.close(lock_fd)
-        logger.info("Saved the Codex login refreshed during this run to %s", self.source)
+        logger.info("Saved the %s login refreshed during this run to %s", self.label, self.source)
         return True
 
     async def _acquire_lease(self, deadline: float) -> int | None:
@@ -266,9 +286,11 @@ class CodexAuthSync:
                 _warn_once(
                     self.source,
                     "lease",
-                    "Cannot create %s; concurrent Codex runs may spend the same refresh "
-                    "token. Mount the Codex home directory writable.",
+                    "Cannot create %s; concurrent %s runs may spend the same refresh "
+                    "token. Mount the %s home directory writable.",
                     self._refresh_lock,
+                    self.label,
+                    self.label,
                 )
             return None
         try:
@@ -285,8 +307,9 @@ class CodexAuthSync:
             raise
         os.close(fd)
         logger.warning(
-            "Timed out waiting for another Codex run to refresh the login in %s; "
+            "Timed out waiting for another %s run to refresh the login in %s; "
             "continuing without the refresh lock",
+            self.label,
             self.source,
         )
         return None

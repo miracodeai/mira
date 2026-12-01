@@ -30,6 +30,11 @@ _COOLING_CODES = frozenset(
         "codex_auth_file_missing",
         "codex_command_not_found",
         "codex_timeout",
+        "grok_auth_file_missing",
+        "grok_auth_failed",
+        "grok_usage_limit",
+        "grok_timeout",
+        "grok_command_not_found",
     }
 )
 _COOLING_STATUSES = frozenset({401, 403, 404, 429})
@@ -46,11 +51,14 @@ def _now() -> float:
 def tier_key(config: LLMConfig) -> tuple[str, ...]:
     """Identify the account behind a tier; limits apply per credential, not model."""
     from mira.llm.claude_cli import PROVIDER_NAMES as CLAUDE_PROVIDER_NAMES
+    from mira.llm.grok_cli import PROVIDER_NAMES as GROK_PROVIDER_NAMES
 
     if config.provider in CLAUDE_PROVIDER_NAMES:
         return ("claude-cli", config.claude_oauth_token_env)
     if config.provider in {"codex-cli", "codex_cli", "codex"}:
         return ("codex-cli", config.codex_home or "")
+    if config.provider in GROK_PROVIDER_NAMES:
+        return ("grok-cli", config.grok_home or "")
     if config.provider == "bedrock":
         return ("bedrock", config.region, config.aws_profile or "")
     return (config.provider, config.base_url, config.api_key_env)
