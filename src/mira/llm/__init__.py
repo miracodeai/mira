@@ -42,6 +42,13 @@ def create_llm(config: LLMConfig) -> LLMProviderProtocol:
 
         return ClaudeCLIProvider(config)
 
+    from mira.llm.grok_cli import PROVIDER_NAMES as GROK_PROVIDER_NAMES
+
+    if config.provider in GROK_PROVIDER_NAMES:
+        from mira.llm.grok_cli import GrokCLIProvider
+
+        return GrokCLIProvider(config)
+
     profile = profiles.resolve(config.base_url)
     if config.api_style == "responses" and "responses" in profile.get("api_styles", []):
         from mira.llm.responses import ResponsesProvider

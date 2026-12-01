@@ -271,6 +271,7 @@ def get_failover_status(request: Request) -> _api.FailoverStatusResponse:
     from mira.dashboard.model_catalog import active_backend
     from mira.dashboard.models_config import llm_config_for
     from mira.llm.claude_cli import PROVIDER_NAMES as CLAUDE_PROVIDER_NAMES
+    from mira.llm.grok_cli import PROVIDER_NAMES as GROK_PROVIDER_NAMES
     from mira.llm.tiered import cooldown_remaining
 
     llm = load_config().llm
@@ -286,6 +287,8 @@ def get_failover_status(request: Request) -> _api.FailoverStatusResponse:
             backend=(
                 "claude-cli"
                 if review_cfg.provider in CLAUDE_PROVIDER_NAMES
+                else "grok-cli"
+                if review_cfg.provider in GROK_PROVIDER_NAMES
                 else active_backend(review_cfg)
             ),
             review_model=review_cfg.model,

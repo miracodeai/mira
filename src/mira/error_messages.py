@@ -193,6 +193,55 @@ LLM_ERROR_MESSAGES: dict[str, ErrorMessage] = {
         full="Claude Code CLI response did not contain a JSON object: {excerpt}",
         safe="Claude Code CLI response did not contain a JSON object",
     ),
+    # grok CLI provider errors
+    "grok_auth_file_missing": ErrorMessage(
+        full="grok auth file not found: {path}. Run `grok login` or set llm.grok_home.",
+        safe="grok auth file not found",
+    ),
+    "grok_command_not_found": ErrorMessage(
+        full="grok CLI command not found: {command!r}. Install the grok CLI or set llm.grok_command.",
+        safe="grok CLI command not found",
+    ),
+    "grok_timeout": ErrorMessage(
+        full="grok CLI timed out after {seconds}s",
+        safe="grok CLI timed out",
+    ),
+    "grok_exit_failed": ErrorMessage(
+        full="grok CLI failed with exit {exit_code}: {detail}",
+        safe="grok CLI failed",
+    ),
+    "grok_malformed_output": ErrorMessage(
+        full="grok CLI output was not a JSON result: {excerpt}",
+        safe="grok CLI returned unreadable output",
+    ),
+    "grok_auth_failed": ErrorMessage(
+        full="grok CLI authentication failed (status {status}): {detail}",
+        safe="grok CLI authentication failed",
+    ),
+    "grok_usage_limit": ErrorMessage(
+        full="grok rate or usage limit reached (status {status}): {detail}",
+        safe="grok usage limit reached",
+    ),
+    "grok_api_error": ErrorMessage(
+        full="grok CLI API error (status {status}, exit {exit_code}): {detail}",
+        safe="grok CLI API error",
+    ),
+    "grok_empty_response": ErrorMessage(
+        full="grok CLI returned an empty response",
+        safe="grok CLI returned an empty response",
+    ),
+    "grok_non_object_json": ErrorMessage(
+        full="grok CLI response must be a JSON object, got {type}",
+        safe="grok CLI response must be a JSON object",
+    ),
+    "grok_malformed_json": ErrorMessage(
+        full="grok CLI returned malformed JSON: {error}: {excerpt}",
+        safe="grok CLI returned malformed JSON",
+    ),
+    "grok_no_json_object": ErrorMessage(
+        full="grok CLI response did not contain a JSON object: {excerpt}",
+        safe="grok CLI response did not contain a JSON object",
+    ),
     # Cross-provider failover
     "all_providers_failed": ErrorMessage(
         full="All LLM provider tiers failed: {errors}",

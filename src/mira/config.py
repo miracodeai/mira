@@ -103,6 +103,13 @@ class LLMConfig(BaseModel):
     claude_oauth_token_env: str = "CLAUDE_CODE_OAUTH_TOKEN"
     claude_timeout_seconds: int = Field(default=900, gt=0)
     claude_max_concurrency: int = Field(default=2, ge=1)
+    # grok CLI provider settings. Auth is a grok.com login (`grok login`) read from
+    # `grok_home`/auth.json (default: $GROK_HOME or ~/.grok); no xAI API key.
+    # The directory should be writable so refreshed logins can be saved back.
+    grok_command: str = "grok"
+    grok_home: str | None = None
+    grok_timeout_seconds: int = Field(default=900, gt=0)
+    grok_max_concurrency: int = Field(default=2, ge=1)
     # Cross-provider failover. Calls that fail here are re-issued to `failover`;
     # provider-side failures (rate limit, outage, auth, timeout) also skip this
     # provider for `failover_cooldown_seconds`. Retries here are capped at
@@ -481,6 +488,10 @@ _DEPLOYMENT_ONLY_LLM_KEYS = frozenset(
         "claude_oauth_token_env",
         "claude_timeout_seconds",
         "claude_max_concurrency",
+        "grok_command",
+        "grok_home",
+        "grok_timeout_seconds",
+        "grok_max_concurrency",
         "failover",
         "failover_cooldown_seconds",
         "failover_primary_max_retries",
