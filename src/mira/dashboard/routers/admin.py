@@ -277,9 +277,7 @@ def get_failover_status(request: Request) -> _api.FailoverStatusResponse:
     llm = load_config().llm
     review = llm_config_for("review", llm)
     indexing = llm_config_for("indexing", llm)
-    pairs = [(review, indexing)]
-    if review.failover is not None and indexing.failover is not None:
-        pairs.append((review.failover, indexing.failover))
+    pairs = [(review, indexing), *zip(review.failover, indexing.failover, strict=True)]
 
     tiers = [
         _api.FailoverTierModel(
@@ -298,7 +296,7 @@ def get_failover_status(request: Request) -> _api.FailoverStatusResponse:
         for position, (review_cfg, indexing_cfg) in enumerate(pairs, start=1)
     ]
     return _api.FailoverStatusResponse(
-        enabled=llm.failover is not None,
+        enabled=bool(llm.failover),
         cooldown_seconds=llm.failover_cooldown_seconds,
         primary_max_retries=llm.failover_primary_max_retries,
         tiers=tiers,

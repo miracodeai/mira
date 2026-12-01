@@ -49,15 +49,20 @@ llm:
   # retry_max_wait: 30
 
   # ── Cross-provider failover (deployment mira.yaml only; ignored in a repo's .mira.yaml) ──
-  # Calls that fail on the provider above are re-sent to `failover`. Rate limits,
-  # outages, auth errors, and timeouts also skip the primary for
-  # failover_cooldown_seconds before it is tried again.
+  # Calls that fail on the provider above are re-sent down the `failover` list,
+  # in order, until one succeeds. Rate limits, outages, auth errors, and
+  # timeouts also skip a provider for failover_cooldown_seconds before it is
+  # tried again. Every tier except the last is capped at
+  # failover_primary_max_retries. A single mapping (no list) still works.
   # failover_cooldown_seconds: 600
   # failover_primary_max_retries: 1
   # failover:
-  #   provider: "claude-cli"   # Claude Code CLI on a Claude subscription
-  #   model: "sonnet"
-  #   max_context_tokens: 1000000
+  #   - provider: "claude-cli"   # Claude Code CLI on a Claude subscription
+  #     model: "sonnet"
+  #     max_context_tokens: 1000000
+  #   - base_url: "https://api.x.ai/v1"
+  #     api_key_env: "XAI_API_KEY"
+  #     model: "grok-4.7"
   #   claude_oauth_token_env: "CLAUDE_CODE_OAUTH_TOKEN"   # token from `claude setup-token`
   #   claude_max_concurrency: 2
 

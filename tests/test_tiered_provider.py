@@ -298,15 +298,50 @@ class TestProtocolSurface:
 
     def test_create_llm_builds_tiers_with_capped_primary_retries(self):
         config = ZAI.model_copy(
-            update={"max_retries": 3, "failover": CLAUDE, "failover_cooldown_seconds": 300}
+            update={"max_retries": 3, "failover": [CLAUDE], "failover_cooldown_seconds": 300}
         )
 
         provider = create_llm(config)
 
         assert isinstance(provider, TieredProvider)
         (primary_cfg, _), (failover_cfg, failover) = provider.tiers
-        assert primary_cfg.failover is None
+        assert primary_cfg.failover == []
         assert primary_cfg.max_retries == 1
         assert failover_cfg is CLAUDE
         assert isinstance(failover, ClaudeCLIProvider)
         assert provider.cooldown_seconds == 300
+
+    def test_create_llm_chains_every_failover_in_order(self):
+        grok = LLMConfig(
+            base_url="https://api.x.ai/v1", api_key_env="XAI_API_KEY", model="grok", max_retries=3
+        )
+        last = LLMConfig(provider="claude-cli", model="opus", max_retries=3)
+        config = ZAI.model_copy(update={"max_retries": 3, "failover": [grok, CLAUDE, last]})
+
+        provider = create_llm(config)
+
+        assert isinstance(provider, TieredProvider)
+        configs = [cfg for cfg, _ in provider.tiers]
+        assert [cfg.model for cfg in configs] == ["glm-5.2", "grok", "sonnet", "opus"]
+        # Every tier with somewhere left to fail over to has its retries capped;
+        # the last tier keeps its full budget.
+        assert [cfg.max_retries for cfg in configs] == [1, 1, 1, 3]
+
+
+class TestChain:
+    @pytest.mark.asyncio
+    async def test_walks_the_chain_until_a_tier_succeeds(self):
+        first = FakeProvider(error=http_failure(429))
+        second = FakeProvider(error=http_failure(500))
+        third = FakeProvider(result="third")
+        fourth = FakeProvider(result="fourth")
+        configs = [
+            LLMConfig(base_url=f"https://tier{i}.example/v1", model=f"m{i}") for i in range(4)
+        ]
+        provider = TieredProvider(
+            list(zip(configs, [first, second, third, fourth], strict=True)), cooldown_seconds=60
+        )
+
+        assert await provider.complete(MESSAGES) == "third"
+        assert (first.calls, second.calls, third.calls, fourth.calls) == (1, 1, 1, 0)
+        assert provider.last_tier == "tier 3 (openai:m2)"
