@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from mira.exceptions import ConfigError
 
@@ -39,6 +39,8 @@ def _is_local_host(host: str) -> bool:
 
 
 class LLMConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     model: str = "anthropic/claude-sonnet-4-6"
     fallback_model: str | None = None
     # Optional per-purpose overrides. Fall back to `model` if not set.
@@ -114,6 +116,8 @@ class LLMConfig(BaseModel):
 
 
 class FilterConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     confidence_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     # Per-category floors layered over confidence_threshold (the higher wins).
     # Lets noisy categories (e.g. "security" from the cheap-model pass) be
@@ -206,6 +210,8 @@ class CommandOverrideConfig(BaseModel):
     applies to every command.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     allowed_users: list[str] | None = None
     blocked_users: list[str] | None = None
 
@@ -219,6 +225,8 @@ class CommandsConfig(BaseModel):
     user allowlist for that command only and may add command-specific denials;
     the write-access gate stays global.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     allowed_users: list[str] = Field(default_factory=list)
     allow_repo_write_access: bool = True
@@ -236,10 +244,12 @@ class OverlapConfig(BaseModel):
     """Cross-PR overlap detection ("stepping on each other's toes").
 
     While reviewing a PR, Mira compares it against other open PRs in the repo
-    and flags ones that touch the same code (merge-conflict risk) or pursue the
-    same goal (duplicate effort). A cheap deterministic pre-filter runs first;
-    only the survivors cost an LLM call.
+    and flags ones that touch the same code (merge-conflict risk) or pursue
+    the same goal (duplicate effort). A cheap deterministic pre-filter runs first,
+    so only the survivors cost an LLM call.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
     # Cap on how many recently-updated open PRs to compare against, to bound
@@ -253,6 +263,8 @@ class OverlapConfig(BaseModel):
 
 
 class ReviewConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     context_lines: int = Field(default=3, ge=0)
     # Total diff size cap. Above this, the diff is *not* truncated arbitrarily —
     # files are ranked by priority and the lowest-priority files are skipped
@@ -388,6 +400,8 @@ class ReviewConfig(BaseModel):
 
 
 class IndexConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # Concurrent LLM summarization batches per repo during indexing. The
     # default suits OpenRouter-style endpoints; subscription or self-hosted
     # endpoints with low concurrency limits need a lower value to avoid
@@ -401,10 +415,14 @@ class IndexConfig(BaseModel):
 
 
 class ProviderConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     type: str = "github"
 
 
 class DatabaseConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     url: str = ""  # empty = SQLite fallback. "postgresql://user:pass@host:5432/mira"
     admin_password: str = (
         ""  # initial admin password; empty = generated on first start, written to a 0600 file
@@ -412,6 +430,8 @@ class DatabaseConfig(BaseModel):
 
 
 class MiraConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     llm: LLMConfig = Field(default_factory=LLMConfig)
     filter: FilterConfig = Field(default_factory=FilterConfig)
     commands: CommandsConfig = Field(default_factory=CommandsConfig)
