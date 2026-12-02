@@ -182,6 +182,10 @@ class OpenAICompatibleProvider:
         self._no_reasoning: set[str] = set()
         # Per-model output budget after an endpoint rejected the configured one.
         self._budget_caps: dict[str, int] = {}
+        # What the budget-exhausted retry had to change per model, so later
+        # calls start there instead of paying for the same cut-off reply again.
+        self._exhausted_budget: dict[str, int] = {}
+        self._exhausted_thinking: set[str] = set()
 
         # Apply retry decorator imperatively so it reads config values
         # (max_retries, retry_min_wait, retry_max_wait) at instance time.
@@ -269,10 +273,12 @@ class OpenAICompatibleProvider:
         changes: list[str] = []
         if raise_budget:
             retry[field] = target
+            self._exhausted_budget[model] = target
             changes.append(f"budget {target}")
         if stop_thinking:
             self._remove_reasoning(retry)
             retry.update(self.profile["reasoning_off_payload"])
+            self._exhausted_thinking.add(model)
             changes.append("thinking off")
         logger.warning(
             "Model %s hit its %d-token output budget before finishing "
@@ -284,6 +290,22 @@ class OpenAICompatibleProvider:
             ", ".join(changes),
         )
         return retry
+
+    def _apply_exhausted_budget(self, body: dict) -> None:
+        """Start from what an earlier budget-exhausted retry needed for this model.
+
+        Call after ``_apply_reasoning``: thinking that once ate the whole
+        budget stays off. A budget lowered since by an endpoint rejection wins.
+        """
+        model = str(body.get("model"))
+        field = self._max_tokens_field()
+        raised = self._exhausted_budget.get(model)
+        if raised is not None and int(body.get(field) or 0) < raised:
+            body[field] = raised
+            self._cap_output_budget(body)
+        if model in self._exhausted_thinking:
+            self._remove_reasoning(body)
+            body.update(self.profile["reasoning_off_payload"])
 
     def _cap_output_budget(self, body: dict) -> None:
         """Lower the request's output budget to what this model accepted before."""
