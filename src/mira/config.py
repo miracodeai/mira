@@ -210,6 +210,8 @@ class CommandOverrideConfig(BaseModel):
     applies to every command.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     allowed_users: list[str] | None = None
     blocked_users: list[str] | None = None
 
@@ -223,6 +225,8 @@ class CommandsConfig(BaseModel):
     user allowlist for that command only and may add command-specific denials;
     the write-access gate stays global.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     allowed_users: list[str] = Field(default_factory=list)
     allow_repo_write_access: bool = True

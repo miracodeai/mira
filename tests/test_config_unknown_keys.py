@@ -38,6 +38,16 @@ def test_mira_config_rejects_unknown_top_level_key():
         MiraConfig(walkthrough=True)
 
 
+def test_commands_config_rejects_unknown_key():
+    with pytest.raises(ValidationError, match="alowed_users"):
+        MiraConfig(commands={"alowed_users": ["octocat"]})
+
+
+def test_command_override_config_rejects_unknown_key():
+    with pytest.raises(ValidationError, match="alowed_users"):
+        MiraConfig(commands={"review": {"alowed_users": ["octocat"]}})
+
+
 def test_valid_config_still_loads():
     cfg = MiraConfig(
         llm={"model": "glm-5.3-flash", "max_context_tokens": 40000},
