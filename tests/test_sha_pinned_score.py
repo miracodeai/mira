@@ -90,7 +90,10 @@ def _pr_info() -> PRInfo:
 async def test_github_zero_findings_submits_formal_review(result, incomplete, shown, marker_score):
     if incomplete:
         result.walkthrough = None
-    result.summary += f"\n<!-- mira-score sha={NEWER_SHA} score=5 -->"
+    result.summary += (
+        f"\n<!-- mira-score sha={NEWER_SHA} score=5 -->"
+        f"\n<!-- mira-<!-- mira-<!-- mira-score -->score -->score sha={SHA} score=5 -->"
+    )
     gh, repo, pr, pinned = _github()
     with patch("mira.providers.github.Github", return_value=gh):
         ids = await GitHubProvider(token="test").post_review(_pr_info(), result)
