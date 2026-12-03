@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass, field
 
 WALKTHROUGH_MARKER = "<!-- mira-walkthrough -->"
 PR_SUMMARY_START = "<!-- mira-pr-summary-start -->"
 PR_SUMMARY_END = "<!-- mira-pr-summary-end -->"
+_SCORE_MARKER = re.compile(r"<!--\s*mira-score(?=\s|-->).*?-->", re.IGNORECASE | re.DOTALL)
+
+
+def strip_score_markers(body: str) -> str:
+    """Remove score markers from content that did not come from the review engine."""
+    return _SCORE_MARKER.sub("", body)
 
 
 class FileChangeType(enum.Enum):
@@ -519,6 +526,36 @@ class ReviewResult:
     # in this push" instead of a bare count that reads as the whole PR.
     incremental_since: str = ""
     pr_file_count: int = 0
+
+    @property
+    def formal_review_score(self) -> int | None:
+        """Confidence after review, when every selected pass completed."""
+        if (
+            self.skipped_reason
+            or self.skipped_paths
+            or self.failed_chunks
+            or self.failed_paths
+            or self.security_failures
+            or self.dependency_failures
+            or not self.walkthrough
+            or not self.walkthrough.confidence_score
+        ):
+            return None
+        score = self.walkthrough.confidence_score.score
+        return score if type(score) is int and 1 <= score <= 5 else None
+
+    def score_block(self, head_sha: str) -> str:
+        """Visible confidence and machine-readable score on the exact reviewed head."""
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha or ""):
+            return ""
+        head = head_sha.lower()
+        score = self.formal_review_score
+        shown = f"{score}/5" if score is not None else "n/a"
+        marker_score = str(score) if score is not None else "none"
+        return (
+            f"Confidence: {shown} · head {head}\n"
+            f"<!-- mira-score sha={head} score={marker_score} -->"
+        )
 
 
 @dataclass
