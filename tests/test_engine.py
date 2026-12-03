@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -231,11 +232,18 @@ class TestReviewEngine:
 
     @pytest.mark.asyncio
     async def test_score_publication_error_preserves_completed_review(
-        self, mock_llm: LLMProvider, mock_provider: AsyncMock
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock, tmp_path, monkeypatch
     ):
+        from mira.dashboard.db import AppDatabase
+        from mira.index.store import IndexStore
+
+        monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+        monkeypatch.delenv("DATABASE_URL", raising=False)
         info = mock_provider.get_pr_info.return_value
         info.head_sha = "a" * 40
-        mock_provider.post_review.side_effect = ProviderError("GitHub unavailable")
+        mock_provider.start_check_run.return_value = 17
+        error = ProviderError("GitHub unavailable")
+        mock_provider.post_review.side_effect = [error, []]
         result = ReviewResult(
             reviewed_files=1,
             reviewed_paths=["src/utils.py"],
@@ -248,8 +256,28 @@ class TestReviewEngine:
         engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
         engine._review_diff_internal = AsyncMock(return_value=result)
 
-        assert await engine.review_pr(info.url) is result
-        mock_provider.post_review.assert_awaited_once()
+        with closing(AppDatabase(str(tmp_path / "app.db"), admin_password="test")) as app_db:
+            monkeypatch.setattr("mira.dashboard.api._app_db", app_db)
+            with pytest.raises(ProviderError) as raised:
+                await engine.review_pr(info.url)
+
+            assert raised.value is error
+            progress = app_db.get_pr_review_progress(info.owner, info.repo, info.number)
+            assert progress is not None
+            assert progress.reviewed_paths == ["src/utils.py"]
+            assert progress.skipped_paths == []
+            assert app_db.get_last_reviewed_sha(info.owner, info.repo, info.number) == info.head_sha
+
+        with closing(IndexStore.open(info.owner, info.repo)) as store:
+            (event,) = store.list_review_events_for_pr(info.number)
+            assert event.files_reviewed == 1
+            assert event.comments_posted == 0
+        mock_provider.post_review.assert_awaited_once_with(info, result, bot_name=engine.bot_name)
+        assert result.formal_review_score == 5
+        mock_provider.finish_check_run.assert_awaited_once()
+        check = mock_provider.finish_check_run.await_args
+        assert check.args == (info, 17, "failure")
+        assert check.kwargs["title"] == "Code Review Publication Failed"
 
     @pytest.mark.asyncio
     async def test_inline_publication_error_preserves_the_completed_score(

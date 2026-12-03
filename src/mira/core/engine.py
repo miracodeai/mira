@@ -1406,6 +1406,7 @@ class ReviewEngine:
         )
 
         posted_comment_ids: list[int] = []
+        score_publication_error: Exception | None = None
         has_score = pr_info.platform == "github" and bool(result.score_block(pr_info.head_sha))
         if result.comments or has_score:
             if self.dry_run:
@@ -1423,7 +1424,7 @@ class ReviewEngine:
                 except Exception as exc:
                     if result.comments:
                         raise _ReviewPublicationError(result, exc) from exc
-                    logger.warning("Failed to publish score-only review: %s", exc)
+                    score_publication_error = exc
         if result.failed_chunks and not result.comments:
             logger.warning(
                 "Review incomplete for PR %s: %d of %d chunk(s) failed; "
@@ -1551,6 +1552,12 @@ class ReviewEngine:
                 )
             except Exception as exc:
                 logger.debug("Failed to record last reviewed SHA: %s", exc)
+
+        if score_publication_error is not None:
+            # Keep the completed review available if only its formal score failed to publish.
+            raise _ReviewPublicationError(
+                result, score_publication_error
+            ) from score_publication_error
 
         return result
 
