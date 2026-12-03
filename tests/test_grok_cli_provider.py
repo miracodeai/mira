@@ -9,10 +9,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from mira.config import LLMConfig, _strip_deployment_only_llm_settings
-from mira.exceptions import LLMError
+from mira.exceptions import LLMError, StructuredOutputError
 from mira.llm import create_llm, grok_auth
 from mira.llm.grok_cli import GrokCLIProvider
 from mira.llm.tiered import TieredProvider, is_health_failure, tier_key
+from mira.llm.tool_schemas import SUBMIT_REVIEW_TOOL
 
 LOGIN_KEY = "https://auth.x.ai::user-1"
 
@@ -461,6 +462,79 @@ class TestProtocol:
 
         assert msg == {"content": "", "tool_calls": []}
         llm._run.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["complete", "review", "walkthrough"])
+    async def test_retries_prose_once_with_a_corrective_prompt(self, method):
+        llm = provider()
+        run = AsyncMock(side_effect=["I'll review the changes.", '{"summary": "ok"}'])
+        llm._run = run
+
+        assert await getattr(llm, method)([{"role": "user", "content": "review"}]) == (
+            '{"summary": "ok"}'
+        )
+
+        first, second = run.await_args_list
+        assert second.args[0].startswith(first.args[0])
+        assert "previous response was prose" in second.args[0]
+        assert "Return only the JSON object" in second.args[0]
+        assert second.kwargs == first.kwargs
+
+    @pytest.mark.asyncio
+    async def test_two_prose_responses_fail_without_another_retry(self):
+        llm = provider()
+        run = AsyncMock(side_effect=["I'll review the changes.", "I'll start now."])
+        llm._run = run
+
+        with pytest.raises(StructuredOutputError) as exc:
+            await llm.review([{"role": "user", "content": "review"}])
+
+        assert exc.value.code == "grok_no_json_object"
+        assert run.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("structured_key", ["structured_output", "structuredOutput"])
+    async def test_review_requests_native_schema_and_uses_structured_result(
+        self, grok_home, spawn, structured_key
+    ):
+        arguments = {"comments": [], "key_issues": [], "summary": "ok"}
+        mock = spawn(
+            fake_process(
+                json.dumps(envelope(text="I'll review this.", **{structured_key: arguments})), 0
+            )
+        )
+
+        assert json.loads(
+            await provider(grok_home).review([{"role": "user", "content": "review"}])
+        ) == (arguments)
+        arg = next(value for value in mock.await_args.args if value.startswith("--json-schema="))
+        assert json.loads(arg.split("=", 1)[1]) == SUBMIT_REVIEW_TOOL["function"]["parameters"]
+        mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("first_tier_calls", [1, 2])
+    async def test_review_fails_over_within_the_same_call(self, first_tier_calls):
+        grok = provider()
+        grok_run = AsyncMock(
+            side_effect=[LLMError("grok_timeout", seconds=1)]
+            if first_tier_calls == 1
+            else ["I'll review this.", "I'll start now."]
+        )
+        grok._run = grok_run
+        next_tier = provider()
+        next_tier.config = LLMConfig(provider="grok-cli", grok_home="/fallback-grok")
+        next_run = AsyncMock(return_value='{"comments": [], "summary": "ok"}')
+        next_tier._run = next_run
+        llm = TieredProvider(
+            [(grok.config, grok), (next_tier.config, next_tier)], cooldown_seconds=0
+        )
+
+        assert json.loads(await llm.review([{"role": "user", "content": "review"}])) == {
+            "comments": [],
+            "summary": "ok",
+        }
+        assert grok_run.await_count == first_tier_calls
+        next_run.assert_awaited_once()
 
     def test_json_extraction_errors_use_grok_codes(self):
         with pytest.raises(LLMError) as info:

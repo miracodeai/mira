@@ -10,20 +10,17 @@ HTTP API key.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import shlex
-import signal
 import tempfile
-from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
 
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from mira.config import LLMConfig
 from mira.exceptions import LLMError
+from mira.llm.cli_base import CLIProviderBase
 from mira.llm.codex_auth import CodexAuthSync
 
 logger = logging.getLogger(__name__)
@@ -48,54 +45,16 @@ _DISABLED_FEATURES = (
     "hooks",
 )
 
-_SAFE_ENV_KEYS = frozenset(
-    {
-        "PATH",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "NODE_EXTRA_CA_CERTS",
-        "SYSTEMROOT",
-        "WINDIR",
-        "COMSPEC",
-        "PATHEXT",
-    }
-)
 
+class CodexCLIProvider(CLIProviderBase):
+    """LLM provider that shells out to Codex CLI using its existing OAuth session."""
 
-class CodexCLIProvider:
-    """LLM provider that shells out to OpenAI Codex CLI.
-
-    Auth is provided by Codex itself, normally via ``$CODEX_HOME/auth.json`` from
-    ``codex login``. No OpenAI API key is read or sent by this provider.
-    """
-
-    supports_json_mode: bool = True
-    supports_tool_calling: bool = False
-    supports_temperature: bool = False
-    supports_max_tokens: bool = False
-
-    def __init__(self, config: LLMConfig) -> None:
-        self.config = config
-        self.total_prompt_tokens = 0
-        self.total_completion_tokens = 0
-
-    @property
-    def usage(self) -> dict[str, int]:
-        return {
-            "prompt_tokens": self.total_prompt_tokens,
-            "completion_tokens": self.total_completion_tokens,
-            "total_tokens": self.total_prompt_tokens + self.total_completion_tokens,
-        }
-
-    def count_tokens(self, text: str) -> int:
-        return max(1, len(text) // 4) if text else 0
+    backend_label = "Codex CLI"
+    error_prefix = "codex"
 
     def _env(self, runtime_home: str, runtime_codex_home: str) -> dict[str, str]:
         """Build a minimal child environment without Mira service credentials."""
-        env = {key: value for key, value in os.environ.items() if key in _SAFE_ENV_KEYS}
+        env = self._safe_env()
         env["HOME"] = runtime_home
         env["CODEX_HOME"] = runtime_codex_home
         return env
@@ -155,22 +114,8 @@ class CodexCLIProvider:
         cmd.append("-")
         return cmd
 
-    async def _terminate_process_tree(self, proc: asyncio.subprocess.Process) -> None:
-        """Terminate Codex and model-spawned descendants before returning."""
-        if os.name == "posix":
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                if proc.returncode is None:
-                    with suppress(ProcessLookupError):
-                        proc.kill()
-        elif proc.returncode is None:
-            with suppress(ProcessLookupError):
-                proc.kill()
-        if proc.returncode is None:
-            await proc.wait()
+    async def _run(self, prompt: str) -> str:
+        return await self._run_codex(prompt)
 
     @retry(
         stop=stop_after_attempt(2),
@@ -248,90 +193,6 @@ class CodexCLIProvider:
                 if auth_sync is not None:
                     auth_sync.close()
 
-    def _messages_prompt(self, messages: list[dict]) -> str:
-        parts = [
-            "You are running as Mira's model backend through Codex CLI.",
-            "Follow the Mira review instructions exactly. Do not mention Codex CLI.",
-            "Return only the requested final answer; no prose wrappers unless explicitly requested.",
-            "",
-            "## Mira messages",
-        ]
-        for i, message in enumerate(messages, 1):
-            role = message.get("role", "user")
-            content = message.get("content", "")
-            parts.append(f"\n### Message {i}: {role}\n{content}")
-        return "\n".join(parts)
-
-    def _tool_prompt(
-        self, messages: list[dict], tools: list[dict], force_tool: str | None = None
-    ) -> str:
-        tool = tools[0].get("function", {}) if tools else {}
-        if force_tool:
-            tool = next(
-                (
-                    t.get("function", {})
-                    for t in tools
-                    if t.get("function", {}).get("name") == force_tool
-                ),
-                tool,
-            )
-        tool_name = tool.get("name") or "submit_result"
-        schema = tool.get("parameters") or {"type": "object"}
-        return (
-            self._messages_prompt(messages)
-            + "\n\n## Required output\n"
-            + f"Return ONLY a JSON object containing the arguments for `{tool_name}`.\n"
-            + "Do not wrap the JSON in markdown fences. Do not include explanatory text.\n"
-            + "The JSON object must conform to this schema:\n"
-            + json.dumps(schema, indent=2, sort_keys=True)
-        )
-
-    def _extract_json_object(self, text: str) -> str:
-        candidate = text.strip()
-        if not candidate:
-            raise LLMError("codex_empty_response")
-
-        def is_object(value: str) -> bool:
-            try:
-                return isinstance(json.loads(value), dict)
-            except Exception:
-                return False
-
-        if "```" in candidate:
-            blocks = candidate.split("```")
-            for block in blocks[1::2]:
-                block = block.strip()
-                if block.startswith("json"):
-                    block = block[4:].strip()
-                if is_object(block):
-                    return block
-
-        try:
-            parsed_candidate = json.loads(candidate)
-        except Exception:
-            parsed_candidate = None
-        else:
-            if isinstance(parsed_candidate, dict):
-                return candidate
-            raise LLMError("codex_non_object_json", type=type(parsed_candidate).__name__)
-
-        start = candidate.find("{")
-        end = candidate.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            obj = candidate[start : end + 1]
-            try:
-                parsed = json.loads(obj)
-            except Exception as exc:
-                raise LLMError(
-                    "codex_malformed_json",
-                    error=str(exc),
-                    excerpt=candidate[:1000],
-                ) from exc
-            if isinstance(parsed, dict):
-                return obj
-
-        raise LLMError("codex_no_json_object", excerpt=candidate[:1000])
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -341,50 +202,4 @@ class CodexCLIProvider:
         *,
         omit_temperature: bool = False,
     ) -> str:
-        prompt = self._messages_prompt(messages)
-        if json_mode:
-            prompt += (
-                "\n\n## Required output\n"
-                "Return ONLY one valid JSON object. No markdown fences or explanatory text."
-            )
-        raw = await self._run_codex(prompt)
-        self.total_prompt_tokens += self.count_tokens(prompt)
-        result = self._extract_json_object(raw) if json_mode else raw
-        self.total_completion_tokens += self.count_tokens(result)
-        return result
-
-    async def complete_with_tools(
-        self,
-        messages: list[dict[str, str]],
-        tools: list[dict],
-        temperature: float | None = None,
-        force_tool: str | None = None,
-    ) -> str:
-        prompt = self._tool_prompt(messages, tools, force_tool=force_tool)
-        raw = await self._run_codex(prompt)
-        self.total_prompt_tokens += self.count_tokens(prompt)
-        result = self._extract_json_object(raw)
-        self.total_completion_tokens += self.count_tokens(result)
-        return result
-
-    async def complete_agentic(
-        self,
-        messages: list,
-        tools: list[dict],
-        temperature: float | None = None,
-    ) -> dict:
-        # Codex CLI does not expose Mira's incremental OpenAI-style tool calls.
-        # Defer immediately so the caller performs exactly one forced review.
-        return {"content": "", "tool_calls": []}
-
-    async def review(self, messages: list[dict[str, str]], temperature: float | None = None) -> str:
-        from mira.llm.tool_schemas import SUBMIT_REVIEW_TOOL
-
-        return await self.complete_with_tools(
-            messages, tools=[SUBMIT_REVIEW_TOOL], temperature=temperature
-        )
-
-    async def walkthrough(self, messages: list[dict[str, str]]) -> str:
-        from mira.llm.tool_schemas import SUBMIT_WALKTHROUGH_TOOL
-
-        return await self.complete_with_tools(messages, tools=[SUBMIT_WALKTHROUGH_TOOL])
+        return await super().complete(messages, json_mode, temperature, max_tokens)

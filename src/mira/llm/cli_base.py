@@ -12,9 +12,10 @@ import json
 import os
 import signal
 from contextlib import suppress
+from functools import partial
 
 from mira.config import LLMConfig
-from mira.exceptions import LLMError
+from mira.exceptions import StructuredOutputError
 
 SAFE_ENV_KEYS = frozenset(
     {
@@ -69,6 +70,9 @@ class CLIProviderBase:
     async def _run(self, prompt: str) -> str:
         raise NotImplementedError
 
+    async def _run_with_schema(self, prompt: str, schema: dict) -> str:
+        return await self._run(prompt)
+
     async def _terminate_process_tree(self, proc: asyncio.subprocess.Process) -> None:
         """Terminate the CLI and any descendants before returning."""
         if os.name == "posix":
@@ -102,7 +106,7 @@ class CLIProviderBase:
 
     def _tool_prompt(
         self, messages: list[dict], tools: list[dict], force_tool: str | None = None
-    ) -> str:
+    ) -> tuple[str, dict]:
         tool = tools[0].get("function", {}) if tools else {}
         if force_tool:
             tool = next(
@@ -115,7 +119,7 @@ class CLIProviderBase:
             )
         tool_name = tool.get("name") or "submit_result"
         schema = tool.get("parameters") or {"type": "object"}
-        return (
+        prompt = (
             self._messages_prompt(messages)
             + "\n\n## Required output\n"
             + f"Return ONLY a JSON object containing the arguments for `{tool_name}`.\n"
@@ -124,8 +128,10 @@ class CLIProviderBase:
             + json.dumps(schema, indent=2, sort_keys=True)
         )
 
-    def _error(self, suffix: str, **kwargs: object) -> LLMError:
-        return LLMError(f"{self.error_prefix}_{suffix}", **kwargs)
+        return prompt, schema
+
+    def _error(self, suffix: str, **kwargs: object) -> StructuredOutputError:
+        return StructuredOutputError(f"{self.error_prefix}_{suffix}", **kwargs)
 
     def _extract_json_object(self, text: str) -> str:
         candidate = text.strip()
@@ -177,6 +183,31 @@ class CLIProviderBase:
         self.total_prompt_tokens += self.count_tokens(prompt)
         self.total_completion_tokens += self.count_tokens(result)
 
+    async def _complete_json(self, prompt: str, schema: dict | None = None) -> str:
+        run = self._run if schema is None else partial(self._run_with_schema, schema=schema)
+        raw = await run(prompt)
+        try:
+            result = self._extract_json_object(raw)
+        except StructuredOutputError:
+            self._record_estimated_usage(prompt, raw)
+            prompt += (
+                "\n\nYour previous response was prose or invalid JSON. "
+                "Return only the JSON object requested above. "
+                "Do not announce your plan, use Markdown, or add commentary."
+            )
+        else:
+            self._record_estimated_usage(prompt, result)
+            return result
+
+        raw = await run(prompt)
+        try:
+            result = self._extract_json_object(raw)
+        except StructuredOutputError:
+            self._record_estimated_usage(prompt, raw)
+            raise
+        self._record_estimated_usage(prompt, result)
+        return result
+
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -190,8 +221,8 @@ class CLIProviderBase:
                 "\n\n## Required output\n"
                 "Return ONLY one valid JSON object. No markdown fences or explanatory text."
             )
-        raw = await self._run(prompt)
-        result = self._extract_json_object(raw) if json_mode else raw
+            return await self._complete_json(prompt)
+        result = await self._run(prompt)
         self._record_estimated_usage(prompt, result)
         return result
 
@@ -202,11 +233,8 @@ class CLIProviderBase:
         temperature: float | None = None,
         force_tool: str | None = None,
     ) -> str:
-        prompt = self._tool_prompt(messages, tools, force_tool=force_tool)
-        raw = await self._run(prompt)
-        result = self._extract_json_object(raw)
-        self._record_estimated_usage(prompt, result)
-        return result
+        prompt, schema = self._tool_prompt(messages, tools, force_tool=force_tool)
+        return await self._complete_json(prompt, schema)
 
     async def complete_agentic(
         self,
