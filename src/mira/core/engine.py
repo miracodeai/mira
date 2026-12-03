@@ -589,6 +589,15 @@ def filter_blast_radius_for_visibility(
     return [d for d in dependents if dependent_private(d["repo"]) is False]
 
 
+class _ReviewPublicationError(Exception):
+    """A completed review could not be published by the provider."""
+
+    def __init__(self, result: ReviewResult, error: Exception) -> None:
+        super().__init__(str(error))
+        self.result = result
+        self.error = error
+
+
 class ReviewEngine:
     """Orchestrates the full PR review pipeline."""
 
@@ -657,6 +666,11 @@ class ReviewEngine:
             "failure",
             "Code Review Failed",
             "The review stopped due to an unexpected error and did not produce findings.",
+        ),
+        "publication_failed": (
+            "failure",
+            "Code Review Publication Failed",
+            "Mira completed the review. Publication of the formal review failed.",
         ),
         "neutral": (
             "neutral",
@@ -890,6 +904,9 @@ class ReviewEngine:
         run_id = await self._start_check(pr_info)
         try:
             result = await self._review_pr(pr_info)
+        except _ReviewPublicationError as exc:
+            await self._finish_check(pr_info, run_id, "publication_failed", exc.result)
+            raise exc.error from exc.error.__cause__
         except BaseException as exc:
             if isinstance(exc, Exception) and not self.dry_run and pr_info.platform == "github":
                 failed_result = ReviewResult(skipped_reason="Review failed")
@@ -1403,10 +1420,10 @@ class ReviewEngine:
                         await self.provider.post_review(pr_info, result, bot_name=self.bot_name)
                         or []
                     )
-                except Exception as score_exc:
+                except Exception as exc:
                     if result.comments:
-                        raise
-                    logger.warning("Failed to publish score-only review: %s", score_exc)
+                        raise _ReviewPublicationError(result, exc) from exc
+                    logger.warning("Failed to publish score-only review: %s", exc)
         if result.failed_chunks and not result.comments:
             logger.warning(
                 "Review incomplete for PR %s: %d of %d chunk(s) failed; "

@@ -252,6 +252,57 @@ class TestReviewEngine:
         mock_provider.post_review.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_inline_publication_error_preserves_the_completed_score(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock, sample_diff_text: str
+    ):
+        info = mock_provider.get_pr_info.return_value
+        info.head_sha = "a" * 40
+        mock_provider.start_check_run.return_value = 17
+        cause = ConnectionError("GitHub disconnected")
+        error = ProviderError("GitHub unavailable")
+        error.__cause__ = cause
+        mock_provider.post_review.side_effect = [error, []]
+        file = parse_diff(sample_diff_text).files[0]
+        finding = ReviewComment(
+            path=file.path,
+            line=file.hunks[0].target_start,
+            end_line=None,
+            severity=Severity.WARNING,
+            category="bug",
+            title="Test finding",
+            body="Describe the finding.",
+            confidence=0.9,
+        )
+        result = ReviewResult(
+            comments=[finding],
+            reviewed_files=1,
+            reviewed_paths=[file.path],
+            total_paths=[file.path],
+            walkthrough=WalkthroughResult(
+                summary="Review completed",
+                confidence_score=WalkthroughConfidenceScore(4, "Safe", "Small change"),
+            ),
+        )
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+        engine._review_diff_internal = AsyncMock(return_value=result)
+
+        with pytest.raises(ProviderError) as raised:
+            await engine.review_pr(info.url)
+
+        assert raised.value is error
+        assert raised.value.__cause__ is cause
+        mock_provider.post_review.assert_awaited_once_with(info, result, bot_name=engine.bot_name)
+        assert result.comments == [finding]
+        assert result.formal_review_score == 4
+        assert mock_provider.post_comment.await_args.args[1].endswith(
+            result.score_block(info.head_sha)
+        )
+        mock_provider.finish_check_run.assert_awaited_once()
+        check = mock_provider.finish_check_run.await_args
+        assert check.args == (info, 17, "failure")
+        assert check.kwargs["title"] == "Code Review Publication Failed"
+
+    @pytest.mark.asyncio
     async def test_cancelled_review_does_not_publish_a_failed_score(
         self, mock_llm: LLMProvider, mock_provider: AsyncMock
     ):
