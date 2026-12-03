@@ -955,8 +955,43 @@ class TestReviewEngine:
         assert "PR walkthrough summary." in combined
 
     @pytest.mark.asyncio
-    async def test_walkthrough_omits_review_stats_when_no_comments(self, mock_provider: AsyncMock):
-        """Walkthrough markdown omits review stats when there are no comments."""
+    @pytest.mark.parametrize(
+        "graph_state", ["indexed", "missing", "unreadable", "invalid_registry"]
+    )
+    async def test_walkthrough_omits_review_stats_when_no_comments(
+        self, mock_provider: AsyncMock, tmp_path, monkeypatch, graph_state
+    ):
+        """A successful review publishes available graph impact even with no inline findings."""
+        from mira import graphify_impact
+
+        graph = tmp_path / "graph.json"
+        graph.write_text(
+            json.dumps(
+                {
+                    "nodes": [
+                        {"id": "changed", "source_file": "src/utils.py", "community": 1},
+                        {"id": "caller", "source_file": "src/caller.py", "community": 2},
+                    ],
+                    "links": [{"source": "caller", "target": "changed"}],
+                }
+            )
+            if graph_state != "unreadable"
+            else "{"
+        )
+        registry = tmp_path / "registry.json"
+        registry.write_text(
+            json.dumps(
+                ["/repo"]
+                if graph_state == "invalid_registry"
+                else (
+                    {"/repo": {"graph": str(graph), "repo_slug": "test/repo"}}
+                    if graph_state != "missing"
+                    else {}
+                )
+            )
+        )
+        monkeypatch.setattr(graphify_impact, "REGISTRY", registry)
+        monkeypatch.setattr(graphify_impact, "_graph_cache", {})
         no_comments_response = json.dumps(
             {
                 "comments": [],
@@ -969,6 +1004,7 @@ class TestReviewEngine:
         llm.complete_agentic = AsyncMock(return_value={"content": "", "tool_calls": []})
         llm.walkthrough = AsyncMock(return_value=_WALKTHROUGH_LLM_RESPONSE)
         llm.review = AsyncMock(return_value=no_comments_response)
+        llm.complete_with_tools = AsyncMock(return_value=no_comments_response)
         llm.complete = AsyncMock(return_value=no_comments_response)
         llm.count_tokens = MagicMock(return_value=100)
         llm.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -981,6 +1017,11 @@ class TestReviewEngine:
         bodies.extend(c[0][2] for c in mock_provider.update_comment.call_args_list)
         combined = "\n".join(bodies)
         assert "### Review Status" not in combined
+        assert "PR walkthrough summary." in combined
+        assert ("**Graphify impact:**" in combined) == (graph_state == "indexed")
+        if graph_state == "indexed":
+            assert "2 graph nodes in 2 communities across 2 files" in combined
+        mock_provider.post_review.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_no_brute_force_resolve_of_outdated_threads(

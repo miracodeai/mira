@@ -1275,6 +1275,23 @@ class ReviewEngine:
                         incremental_since=result.incremental_since,
                         pr_file_count=result.pr_file_count,
                     )
+                    # Reviews without new inline findings still publish their code impact.
+                    if (
+                        pr_info.platform == "github"
+                        and not result.comments
+                        and not result.failed_chunks
+                        and not result.security_failures
+                    ):
+                        from mira import graphify_impact
+
+                        try:
+                            if graphify_impact.has_repo(pr_info.repo):
+                                changed_paths = [f.path for f in parse_diff(full_diff_text).files]
+                                markdown += graphify_impact.impact_section(
+                                    pr_info.owner, pr_info.repo, changed_paths
+                                )
+                        except Exception:  # noqa: BLE001
+                            logger.debug("Graphify walkthrough annotation skipped", exc_info=True)
                     comment_id = placeholder_id
                     if comment_id is None:
                         comment_id = await self.provider.find_bot_comment(
