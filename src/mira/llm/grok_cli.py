@@ -82,7 +82,7 @@ class GrokCLIProvider(CLIProviderBase):
         )
         return env
 
-    def _command(self, prompt_path: str) -> list[str]:
+    def _command(self, prompt_path: str, schema: dict | None = None) -> list[str]:
         command = self.config.grok_command or "grok"
         if any(char in command for char in (" ", "\t", "\n", ";", "|", "&")):
             raise ValueError(
@@ -90,6 +90,8 @@ class GrokCLIProvider(CLIProviderBase):
                 "Set it to a single executable path/name without arguments."
             )
         cmd = [command, "--prompt-file", prompt_path, "--output-format", "json"]
+        if schema is not None:
+            cmd.append("--json-schema=" + json.dumps(schema, separators=(",", ":")))
         if self.config.model not in {"", "default", "grok-default"}:
             # Bound form, so a model id starting with "-" can't become an option.
             cmd.append(f"--model={self.config.model}")
@@ -107,7 +109,10 @@ class GrokCLIProvider(CLIProviderBase):
         )
         return cmd
 
-    async def _run(self, prompt: str) -> str:
+    async def _run_with_schema(self, prompt: str, schema: dict) -> str:
+        return await self._run(prompt, schema=schema)
+
+    async def _run(self, prompt: str, *, schema: dict | None = None) -> str:
         async with _concurrency_gate(self.config.grok_max_concurrency):
             source_auth = self._source_auth_path()
             with tempfile.TemporaryDirectory(prefix="mira-grok-") as tmpdir:
@@ -123,7 +128,7 @@ class GrokCLIProvider(CLIProviderBase):
                 prompt_path.write_text(prompt, encoding="utf-8")
                 prompt_path.chmod(0o600)
 
-                cmd = self._command(str(prompt_path))
+                cmd = self._command(str(prompt_path), schema)
                 env = self._env(str(runtime_home), str(grok_home))
                 # grok.com logins rotate refresh tokens; save refreshes back.
                 auth_sync = GrokAuthSync(source_auth, runtime_auth)
@@ -192,6 +197,11 @@ class GrokCLIProvider(CLIProviderBase):
                 stop_reason=envelope.get("stopReason"),
                 detail=stderr.strip()[-2000:],
             )
+        structured = envelope.get("structured_output")
+        if structured is None:
+            structured = envelope.get("structuredOutput")
+        if isinstance(structured, dict):
+            return json.dumps(structured, ensure_ascii=False)
         return str(envelope.get("text") or "")
 
     @staticmethod

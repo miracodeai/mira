@@ -1,7 +1,5 @@
 """CLI tool calls must accept the force_tool kwarg TieredProvider always passes."""
 
-from unittest.mock import AsyncMock
-
 import pytest
 
 from mira.config import LLMConfig
