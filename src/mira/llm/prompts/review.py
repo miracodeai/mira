@@ -67,7 +67,7 @@ def build_review_prompt(
                     {
                         "sha": e.sha,
                         "message": e.message,
-                        "author": e.author,
+                        "author": e.author if config.llm.include_author_metadata else "",
                         "date": e.date,
                     }
                     for e in entries

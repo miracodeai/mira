@@ -91,6 +91,7 @@ class LLMConfig(BaseModel):
     # Send Anthropic prompt-cache breakpoints when the endpoint's provider
     # profile supports them (OpenRouter) and the model is anthropic/*.
     prompt_caching: bool = True
+    include_author_metadata: bool = True
     # Codex CLI provider settings. Auth is handled by Codex itself through
     # CODEX_HOME/auth.json from `codex login`; Mira does not need an OpenAI API key.
     codex_command: str = "codex"
@@ -449,6 +450,7 @@ _global_defaults: dict[str, Any] = {}
 _DEPLOYMENT_ONLY_LLM_KEYS = frozenset(
     {
         "provider",
+        "include_author_metadata",
         "codex_command",
         "codex_home",
         "codex_sandbox",

@@ -186,6 +186,12 @@ class TestPromptRendersFileHistory:
         assert "Fix race condition" in system
         assert "Alice" in system
 
+        config.llm.include_author_metadata = False
+        messages = build_review_prompt(files=files, config=config, file_history=history)
+        prompt = _system_text(messages)
+        assert "Alice" not in prompt
+        assert "`abc123de` — Fix race condition" in prompt
+
     def test_section_omitted_when_no_history(self):
         config = MiraConfig()
         files = [_file("src/auth.py")]
