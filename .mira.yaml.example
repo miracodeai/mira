@@ -10,6 +10,9 @@ llm:
   # Fallback model if primary fails
   fallback_model: "openai/gpt-4o-mini"
   temperature: 0.2
+  # Deployment setting (mira.yaml): include commit author names in review
+  # prompts and reviewer handles in feedback synthesis. Free text is unchanged.
+  # include_author_metadata: true
   # Code-index summaries over Chat/Responses only: 0.0 (default), omit, or a
   # finite nonnegative number supported by your endpoint. Reviewer defaults
   # and requested reasoning effort stay unchanged. Dashboard overrides win.

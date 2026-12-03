@@ -510,7 +510,9 @@ async def run_pr_merged_learning(
                 from mira.dashboard.models_config import llm_config_for
 
                 indexing_llm = create_llm(llm_config_for("indexing", config.llm))
-                llm_rules = await synthesize_from_human_reviews(store, indexing_llm)
+                llm_rules = await synthesize_from_human_reviews(
+                    store, indexing_llm, include_author_metadata=config.llm.include_author_metadata
+                )
             except Exception as exc:
                 logger.warning("LLM rule synthesis failed for %s: %s", pr_url, exc)
     finally:
