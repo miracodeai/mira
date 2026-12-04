@@ -1,3 +1,5 @@
+import { useI18n } from "@/i18n"
+import { useGraphLabels } from "./use-graph-labels"
 import dagre from "dagre"
 import {
   ReactFlow,
@@ -382,6 +384,8 @@ export function RelationshipGraph({
   data: RelationshipsResponse
   repoFileCounts?: Record<string, number>
 }) {
+  const graphLabels = useGraphLabels()
+  const { t, plural } = useI18n()
   const [groupFilter, setGroupFilter] = useState<string | null>(null)
   const [search, setSearch] = useState("")
 
@@ -411,7 +415,7 @@ export function RelationshipGraph({
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <Input
-          placeholder="Search repos..."
+          placeholder={t("Search repos...")}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="h-8 w-48 text-xs"
@@ -424,7 +428,7 @@ export function RelationshipGraph({
               : "border-input bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground"
           }`}
         >
-          All
+          {t("All")}
         </button>
         {groupNames.map((name, i) => (
           <button
@@ -442,14 +446,15 @@ export function RelationshipGraph({
           </button>
         ))}
         <span className="ml-auto text-xs text-zinc-500">
-          {nodes.length} {nodes.length === 1 ? "repo" : "repos"} ·{" "}
-          {edges.length} {edges.length === 1 ? "connection" : "connections"}
+          {plural("{count} repo", "{count} repos", nodes.length)} ·{" "}
+          {plural("{count} connection", "{count} connections", edges.length)}
         </span>
       </div>
 
       {/* Graph */}
       <div className="h-[550px] w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
         <ReactFlow
+          ariaLabelConfig={graphLabels}
           nodes={nodes}
           edges={edges}
           onNodesChange={onNodesChange}

@@ -1,3 +1,5 @@
+import { formatChartDate, formatSeconds, relativeTime } from "@/lib/format-review-time"
+import { getLocale, plural as pluralize, t, useI18n } from "@/i18n"
 import {
   Activity as ActivityIcon,
   ChevronDown,
@@ -71,11 +73,6 @@ const SEVERITY_PILL: Record<string, string> = {
   suggestion:
     "border-transparent bg-sky-500/15 text-sky-700 ring-sky-500/30 dark:text-sky-400",
 }
-
-const chartConfig = {
-  reviews: { label: "Reviews", color: "var(--chart-1)" },
-  comments: { label: "Issues", color: "var(--chart-2)" },
-} satisfies ChartConfig
 
 // "Last reviewed within" windows for the recency filter.
 const TIME_WINDOWS = [
@@ -209,35 +206,8 @@ function prSortValue(g: PRGroup, key: SortKey): string | number {
   }
 }
 
-function formatChartDate(d: string) {
-  if (d.includes("W")) return `Week ${parseInt(d.split("W")[1])}`
-  if (d.length === 7) {
-    const [y, m] = d.split("-")
-    const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-    return `${months[parseInt(m) - 1]} ${y}`
-  }
-  const parts = d.split("-")
-  return `${parseInt(parts[1])}/${parseInt(parts[2])}`
-}
-
-function relativeTime(epochSeconds: number) {
-  const seconds = Math.floor(Date.now() / 1000 - epochSeconds)
-  if (seconds < 60) return "just now"
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  if (days < 30) return `${days}d ago`
-  return new Date(epochSeconds * 1000).toLocaleDateString()
-}
-
 function formatTimestamp(epochSeconds: number) {
-  return new Date(epochSeconds * 1000).toLocaleString()
-}
-
-function plural(n: number, word: string) {
-  return `${n} ${word}${n === 1 ? "" : "s"}`
+  return new Date(epochSeconds * 1000).toLocaleString(getLocale())
 }
 
 function splitCategories(categories: string): string[] {
@@ -297,9 +267,9 @@ function SeverityBadges({
   counts: { blockers: number; warnings: number; suggestions: number }
 }) {
   const parts: { label: string; kind: keyof typeof SEVERITY_PILL }[] = []
-  if (counts.blockers > 0) parts.push({ label: plural(counts.blockers, "blocker"), kind: "blocker" })
-  if (counts.warnings > 0) parts.push({ label: plural(counts.warnings, "warning"), kind: "warning" })
-  if (counts.suggestions > 0) parts.push({ label: plural(counts.suggestions, "suggestion"), kind: "suggestion" })
+  if (counts.blockers > 0) parts.push({ label: pluralize("{count} blocker", "{count} blockers", counts.blockers), kind: "blocker" })
+  if (counts.warnings > 0) parts.push({ label: pluralize("{count} warning", "{count} warnings", counts.warnings), kind: "warning" })
+  if (counts.suggestions > 0) parts.push({ label: pluralize("{count} suggestion", "{count} suggestions", counts.suggestions), kind: "suggestion" })
   if (parts.length === 0) return <span className="text-muted-foreground">—</span>
   return (
     <div className="flex flex-wrap gap-1">
@@ -313,7 +283,12 @@ function SeverityBadges({
 }
 
 export function ActivityPage() {
-  useDocumentTitle("Activity")
+  useI18n()
+  const chartConfig = {
+    reviews: { label: t("Reviews"), color: "var(--chart-1)" },
+    comments: { label: t("Issues"), color: "var(--chart-2)" },
+  } satisfies ChartConfig
+  useDocumentTitle(t("Activity"))
 
   const [period, setPeriod] = useState<"day" | "week" | "month">("day")
   const [search, setSearch] = useState("")
@@ -473,9 +448,9 @@ export function ActivityPage() {
     <div className="flex h-[calc(100svh-3rem)] flex-col gap-4 overflow-hidden p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Activity</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("Activity")}</h1>
           <p className="text-sm text-muted-foreground">
-            Every PR Mira has reviewed, across all repositories.
+            {t("Every PR Mira has reviewed, across all repositories.")}
           </p>
         </div>
         <div className="flex gap-1">
@@ -489,7 +464,7 @@ export function ActivityPage() {
                   : "border-input bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground"
               }`}
             >
-              {p === "day" ? "Daily" : p === "week" ? "Weekly" : "Monthly"}
+              {p === "day" ? t("Daily") : p === "week" ? t("Weekly") : t("Monthly")}
             </button>
           ))}
         </div>
@@ -541,7 +516,7 @@ export function ActivityPage() {
             </ChartContainer>
           ) : (
             <div className="flex h-[160px] items-center justify-center text-sm text-muted-foreground">
-              No review activity yet.
+              {t("No review activity yet.")}
             </div>
           )}
         </CardContent>
@@ -552,8 +527,8 @@ export function ActivityPage() {
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            aria-label="Search activity"
-            placeholder="Search by PR title, number, repo, or category…"
+            aria-label={t("Search activity")}
+            placeholder={t("Search by PR title, number, repo, or category…")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className={cn("pl-8", search && ACTIVE_FILTER)}
@@ -561,22 +536,22 @@ export function ActivityPage() {
         </div>
         <Select value={windowSel} onValueChange={setWindowSel}>
           <SelectTrigger className={cn("lg:w-44", windowSel !== "any" && ACTIVE_FILTER)}>
-            <SelectValue placeholder="Any time" />
+            <SelectValue placeholder={t("Any time")} />
           </SelectTrigger>
           <SelectContent>
             {TIME_WINDOWS.map((w) => (
               <SelectItem key={w.value} value={w.value}>
-                {w.label}
+                {t(w.label)}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
         <Select value={repo} onValueChange={setRepo}>
           <SelectTrigger className={cn("lg:w-56", repo !== ALL_REPOS && ACTIVE_FILTER)}>
-            <SelectValue placeholder="All repos" />
+            <SelectValue placeholder={t("All repos")} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={ALL_REPOS}>All repos</SelectItem>
+            <SelectItem value={ALL_REPOS}>{t("All repos")}</SelectItem>
             {repos.map((r) => (
               <SelectItem key={r} value={r}>
                 {r}
@@ -589,18 +564,18 @@ export function ActivityPage() {
           size="sm"
           onClick={refresh}
           disabled={loading}
-          title="Refresh"
-          aria-label="Refresh activity"
+          title={t("Refresh")}
+          aria-label={t("Refresh activity")}
         >
           <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
-          Refresh
+          {t("Refresh")}
         </Button>
         <Button
           variant={live ? "default" : "outline"}
           size="sm"
           onClick={() => setLive((v) => !v)}
-          title={live ? "Live — auto-refreshing" : "Enable live auto-refresh"}
-          aria-label={live ? "Disable live auto-refresh" : "Enable live auto-refresh"}
+          title={live ? t("Live — auto-refreshing") : t("Enable live auto-refresh")}
+          aria-label={live ? t("Disable live auto-refresh") : t("Enable live auto-refresh")}
           aria-pressed={live}
         >
           <span
@@ -611,14 +586,14 @@ export function ActivityPage() {
           />
           {live ? (
             <span>
-              Live ·{" "}
+              {t("Live ·")}{" "}
               <span className="inline-block w-[2ch] text-right tabular-nums">
                 {countdown}
               </span>
-              s
+              {t("s")}
             </span>
           ) : (
-            "Live"
+            t("Live")
           )}
         </Button>
       </div>
@@ -627,19 +602,19 @@ export function ActivityPage() {
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
         {loading ? (
           <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-            Loading…
+            {t("Loading…")}
           </div>
         ) : error ? (
           <div className="flex flex-1 items-center justify-center p-12 text-center text-sm text-destructive">
-            Couldn't load activity: {error}
+            {t("Couldn't load activity:")} {error}
           </div>
         ) : sortedPRs.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-12 text-center">
             <ActivityIcon className="h-8 w-8 text-muted-foreground" />
             <p className="text-sm text-muted-foreground">
               {debouncedSearch || repo !== ALL_REPOS || windowSel !== "any"
-                ? "No PRs match your filters."
-                : "Mira hasn't reviewed any PRs yet."}
+                ? t("No PRs match your filters.")
+                : t("Mira hasn't reviewed any PRs yet.")}
             </p>
           </div>
         ) : (
@@ -648,14 +623,14 @@ export function ActivityPage() {
               <Table containerClassName="overflow-x-visible overflow-y-visible">
                 <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_var(--border)]">
                   <TableRow>
-                    <SortHead label="Repo" sortKey="repo" sort={sort} onSort={toggleSort} />
-                    <TableHead>Author</TableHead>
+                    <SortHead label={t("Repo")} sortKey="repo" sort={sort} onSort={toggleSort} />
+                    <TableHead>{t("Author")}</TableHead>
                     <SortHead label="PR" sortKey="pr_number" sort={sort} onSort={toggleSort} />
-                    <SortHead label="Reviews" sortKey="reviews" sort={sort} onSort={toggleSort} />
-                    <SortHead label="Last reviewed" sortKey="last_reviewed" sort={sort} onSort={toggleSort} />
-                    <SortHead label="Comments" sortKey="comments" sort={sort} onSort={toggleSort} />
-                    <SortHead label="Severity" sortKey="severity" sort={sort} onSort={toggleSort} />
-                    <TableHead>Categories</TableHead>
+                    <SortHead label={t("Reviews")} sortKey="reviews" sort={sort} onSort={toggleSort} />
+                    <SortHead label={t("Last reviewed")} sortKey="last_reviewed" sort={sort} onSort={toggleSort} />
+                    <SortHead label={t("Comments")} sortKey="comments" sort={sort} onSort={toggleSort} />
+                    <SortHead label={t("Severity")} sortKey="severity" sort={sort} onSort={toggleSort} />
+                    <TableHead>{t("Categories")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -712,7 +687,7 @@ export function ActivityPage() {
                         <div className="flex flex-wrap gap-1">
                           {splitCategories(g.categories).map((c) => (
                             <Badge key={c} variant="secondary" className={PILL_RING}>
-                              {c}
+                              {t(c)}
                             </Badge>
                           ))}
                         </div>
@@ -727,10 +702,10 @@ export function ActivityPage() {
             <div className="flex shrink-0 items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
               <div className="flex items-center gap-3">
                 <span>
-                  {rangeStart}–{rangeEnd} of {sortedPRs.length} PRs
+                  {t("{start}–{end} of {total} PRs", { start: rangeStart, end: rangeEnd, total: sortedPRs.length })}
                 </span>
                 <div className="flex items-center gap-1.5">
-                  <span>Rows:</span>
+                  <span>{t("Rows:")}</span>
                   <Select
                     value={String(pageSize)}
                     onValueChange={(v) => setPageSize(Number(v))}
@@ -750,14 +725,14 @@ export function ActivityPage() {
               </div>
               <div className="flex items-center gap-2">
                 <span className="tabular-nums">
-                  Page {safePage + 1} / {totalPages}
+                  {t("Page")} {safePage + 1} / {totalPages}
                 </span>
                 <Button
                   variant="outline"
                   size="icon-sm"
                   onClick={() => setPage((p) => Math.max(0, p - 1))}
                   disabled={safePage === 0}
-                  aria-label="Previous page"
+                  aria-label={t("Previous page")}
                 >
                   <ChevronLeft />
                 </Button>
@@ -766,7 +741,7 @@ export function ActivityPage() {
                   size="icon-sm"
                   onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
                   disabled={safePage >= totalPages - 1}
-                  aria-label="Next page"
+                  aria-label={t("Next page")}
                 >
                   <ChevronRight />
                 </Button>
@@ -799,8 +774,8 @@ export function ActivityPage() {
                     href={selected.pr_url}
                     target="_blank"
                     rel="noreferrer"
-                    aria-label="Open PR on GitHub"
-                    title="Open PR on GitHub"
+                    aria-label={t("Open PR on GitHub")}
+                    title={t("Open PR on GitHub")}
                     className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
                   >
                     <ExternalLink className="h-4 w-4" />
@@ -819,8 +794,10 @@ export function ActivityPage() {
                   )}
                   <span>
                     {selected.owner}/{selected.repo} ·{" "}
-                    {plural(selected.reviewCount, "review")} · last{" "}
-                    {relativeTime(selected.lastReviewedAt)}
+                    {t("{reviews} · last {time}", {
+                      reviews: pluralize("{count} review", "{count} reviews", selected.reviewCount),
+                      time: relativeTime(selected.lastReviewedAt),
+                    })}
                   </span>
                 </div>
               </div>
@@ -828,7 +805,7 @@ export function ActivityPage() {
                 variant="ghost"
                 size="icon-sm"
                 onClick={closeDetail}
-                aria-label="Close"
+                aria-label={t("Close")}
               >
                 <X />
               </Button>
@@ -838,7 +815,7 @@ export function ActivityPage() {
               {/* Summary — findings + totals across all review passes */}
               <div>
                 <h3 className="mb-2 text-xs font-medium uppercase text-muted-foreground">
-                  Findings
+                  {t("Findings")}
                 </h3>
                 <SeverityBadges
                   counts={{
@@ -850,23 +827,23 @@ export function ActivityPage() {
               </div>
 
               <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-                <Stat label="Reviews" value={selected.reviewCount} />
-                <Stat label="Comments posted" value={selected.totalComments} />
-                <Stat label="Files reviewed" value={selected.latest.files_reviewed} />
-                <Stat label="Lines changed" value={selected.latest.lines_changed.toLocaleString()} />
-                <Stat label="Tokens used" value={selected.totalTokens.toLocaleString()} />
-                <Stat label="Total time" value={`${(selected.totalDurationMs / 1000).toFixed(1)}s`} />
+                <Stat label={t("Reviews")} value={selected.reviewCount} />
+                <Stat label={t("Comments posted")} value={selected.totalComments} />
+                <Stat label={t("Files reviewed")} value={selected.latest.files_reviewed} />
+                <Stat label={t("Lines changed")} value={selected.latest.lines_changed.toLocaleString(getLocale())} />
+                <Stat label={t("Tokens used")} value={selected.totalTokens.toLocaleString(getLocale())} />
+                <Stat label={t("Total time")} value={formatSeconds(selected.totalDurationMs / 1000)} />
               </dl>
 
               {splitCategories(selected.categories).length > 0 && (
                 <div>
                   <h3 className="mb-2 text-xs font-medium uppercase text-muted-foreground">
-                    Categories
+                    {t("Categories")}
                   </h3>
                   <div className="flex flex-wrap gap-1">
                     {splitCategories(selected.categories).map((c) => (
                       <Badge key={c} variant="secondary" className={PILL_RING}>
-                        {c}
+                        {t(c)}
                       </Badge>
                     ))}
                   </div>
@@ -876,7 +853,7 @@ export function ActivityPage() {
               {/* Conversation timeline — review passes + human replies */}
               <div>
                 <h3 className="mb-4 text-xs font-medium uppercase text-muted-foreground">
-                  Timeline
+                  {t("Timeline")}
                 </h3>
                 {(() => {
                   const matched =
@@ -889,7 +866,7 @@ export function ActivityPage() {
                   if (!matched) {
                     return (
                       <div className="text-xs text-muted-foreground">
-                        {detailLoading ? "Loading timeline…" : "No timeline recorded."}
+                        {detailLoading ? t("Loading timeline…") : t("No timeline recorded.")}
                       </div>
                     )
                   }
@@ -972,7 +949,7 @@ function ConversationTimeline({ detail }: { detail: ActivityDetailModel }) {
   }, [detail])
 
   if (threads.length === 0) {
-    return <div className="text-xs text-muted-foreground">No activity recorded.</div>
+    return <div className="text-xs text-muted-foreground">{t("No activity recorded.")}</div>
   }
 
   return (
@@ -1015,7 +992,7 @@ function ReviewEntry({
         <div className="flex min-w-0 items-center gap-2">
           <MiraMark />
           <span className="truncate text-sm font-medium">
-            Mira reviewed {plural(review.files_reviewed, "file")}
+            {pluralize("Mira reviewed {count} file", "Mira reviewed {count} files", review.files_reviewed)}
           </span>
         </div>
         <span
@@ -1076,7 +1053,7 @@ function ReviewEntry({
       {review.reviewed_paths.length > 0 && (
         <details className="mt-2">
           <summary className="cursor-pointer text-xs text-muted-foreground">
-            {plural(review.reviewed_paths.length, "file")} reviewed
+            {pluralize("{count} file reviewed", "{count} files reviewed", review.reviewed_paths.length)}
           </summary>
           <div className="mt-1 flex flex-wrap gap-1">
             {review.reviewed_paths.map((p) => (
@@ -1092,8 +1069,8 @@ function ReviewEntry({
       )}
 
       <div className="mt-2 text-xs text-muted-foreground">
-        {plural(review.comments_posted, "comment")} · {review.lines_changed.toLocaleString()} lines ·{" "}
-        {review.tokens_used.toLocaleString()} tokens · {(review.duration_ms / 1000).toFixed(1)}s
+        {pluralize("{count} comment", "{count} comments", review.comments_posted)} · {pluralize("{count} line", "{count} lines", review.lines_changed)} ·{" "}
+        {pluralize("{count} token", "{count} tokens", review.tokens_used)} · {formatSeconds(review.duration_ms / 1000)}
       </div>
     </>
   )
@@ -1112,9 +1089,9 @@ function ReplyEntry({ reply }: { reply: PRReplyModel }) {
             className="h-5 w-5"
           />
           <span className="truncate text-sm font-medium">
-            {reply.author || "Someone"}
+            {reply.author || t("Someone")}
           </span>
-          <span className="shrink-0 text-xs text-muted-foreground">replied</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{t("replied")}</span>
         </div>
         <span
           className="shrink-0 text-xs text-muted-foreground"
@@ -1156,7 +1133,7 @@ function SortHead({
       <button
         type="button"
         onClick={() => onSort(sortKey)}
-        aria-label={`Sort by ${label}`}
+        aria-label={t("Sort by {label}", { label })}
         className={cn(
           "inline-flex items-center gap-1 transition-colors hover:text-foreground",
           align === "right" && "flex-row-reverse",

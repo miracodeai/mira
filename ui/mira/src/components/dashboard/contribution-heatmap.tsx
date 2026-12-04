@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { useMemo } from "react"
 
 import type { HeatmapDay } from "@/lib/api"
@@ -9,11 +10,6 @@ import { CONTRIB_CELL_RING, CONTRIB_LEVELS } from "./contrib-colors"
 // carry a per-cell ring so squares stay legible in both light and dark themes.
 
 const LEVEL_CLASS = CONTRIB_LEVELS
-
-const MONTHS = [
-  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-]
 
 function level(total: number): number {
   if (total <= 0) return 0
@@ -37,6 +33,7 @@ interface Cell {
 }
 
 export function ContributionHeatmap({ days }: { days: HeatmapDay[] }) {
+  const { locale, t, plural } = useI18n()
   const { columns, monthLabels, total } = useMemo(() => {
     const byDay = new Map(days.map((d) => [d.day, d]))
     const totalContribs = days.reduce((sum, d) => sum + d.total, 0)
@@ -62,13 +59,13 @@ export function ContributionHeatmap({ days }: { days: HeatmapDay[] }) {
       // Month label appears on the column where a new month first shows up.
       const firstMonth = week[0].date.getUTCMonth()
       if (firstMonth !== prevMonth) {
-        labels.push({ col: cols.length, label: MONTHS[firstMonth] })
+        labels.push({ col: cols.length, label: week[0].date.toLocaleDateString(locale, { month: "short", timeZone: "UTC" }) })
         prevMonth = firstMonth
       }
       cols.push(week)
     }
     return { columns: cols, monthLabels: labels, total: totalContribs }
-  }, [days])
+  }, [days, locale])
 
   const monthByCol = new Map(monthLabels.map((m) => [m.col, m.label]))
 
@@ -93,7 +90,7 @@ export function ContributionHeatmap({ days }: { days: HeatmapDay[] }) {
           <div className="mr-1 flex w-6 flex-col gap-1 text-[10px] leading-3">
             {["", "Mon", "", "Wed", "", "Fri", ""].map((d, i) => (
               <div key={i} className="h-3">
-                {d}
+                {d && t(d)}
               </div>
             ))}
           </div>
@@ -101,13 +98,13 @@ export function ContributionHeatmap({ days }: { days: HeatmapDay[] }) {
           {columns.map((week, ci) => (
             <div key={ci} className="flex flex-col gap-1">
               {week.map((cell) => {
-                const t = cell.day?.total ?? 0
-                const title = `${t} contribution${t === 1 ? "" : "s"} on ${cell.key}`
+                const count = cell.day?.total ?? 0
+                const title = plural("{count} contribution on {date}", "{count} contributions on {date}", count, { date: cell.date.toLocaleDateString(locale, { timeZone: "UTC" }) })
                 return (
                   <div
                     key={cell.key}
                     title={title}
-                    className={`h-3 w-3 rounded-sm ${CONTRIB_CELL_RING} ${LEVEL_CLASS[level(t)]}`}
+                    className={`h-3 w-3 rounded-sm ${CONTRIB_CELL_RING} ${LEVEL_CLASS[level(count)]}`}
                   />
                 )
               })}
@@ -117,13 +114,13 @@ export function ContributionHeatmap({ days }: { days: HeatmapDay[] }) {
       </div>
 
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{total.toLocaleString()} contributions in the last year</span>
+        <span>{plural("{count} contribution in the last year", "{count} contributions in the last year", total)}</span>
         <span className="flex items-center gap-1">
-          Less
+          {t("Less")}
           {LEVEL_CLASS.map((cls, i) => (
             <span key={i} className={`h-3 w-3 rounded-sm ${CONTRIB_CELL_RING} ${cls}`} />
           ))}
-          More
+          {t("More")}
         </span>
       </div>
     </div>

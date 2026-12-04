@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import { useI18n } from "@/i18n"
 import { api } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 
@@ -25,6 +26,7 @@ function parseDetail(e: unknown): string {
 }
 
 export function UserFormPage() {
+  const { t } = useI18n()
   const { user: currentUser } = useAuth()
   const navigate = useNavigate()
 
@@ -37,7 +39,7 @@ export function UserFormPage() {
   if (!currentUser?.is_admin) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
-        Admin access required.
+        {t("Admin access required.")}
       </div>
     )
   }
@@ -61,40 +63,40 @@ export function UserFormPage() {
         onClick={() => navigate("/users")}
         className="flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
       >
-        <ChevronLeft className="h-4 w-4" /> Users
+        <ChevronLeft className="h-4 w-4" /> {t("Users")}
       </button>
 
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Add user</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Add user")}</h1>
         <p className="text-sm text-muted-foreground">
-          Create a new account that can sign in to the Mira dashboard.
+          {t("Create a new account that can sign in to the Mira dashboard.")}
         </p>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>Details</CardTitle>
+          <CardTitle>{t("Details")}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
             <label className="text-sm font-medium" htmlFor="u-name">
-              Username
+              {t("Username")}
             </label>
             <Input
               id="u-name"
-              placeholder="e.g. alex"
+              placeholder={t("e.g. alex")}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
           </div>
           <div className="space-y-2">
             <label className="text-sm font-medium" htmlFor="u-pass">
-              Password
+              {t("Password")}
             </label>
             <Input
               id="u-pass"
               type="password"
-              placeholder="Set an initial password"
+              placeholder={t("Set an initial password")}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -104,7 +106,7 @@ export function UserFormPage() {
               checked={isAdmin}
               onCheckedChange={(v) => setIsAdmin(Boolean(v))}
             />
-            Admin privileges
+            {t("Admin privileges")}
           </label>
         </CardContent>
       </Card>
@@ -117,10 +119,10 @@ export function UserFormPage() {
           disabled={saving || !username.trim() || !password}
         >
           {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          Create user
+          {t("Create user")}
         </Button>
         <Button variant="ghost" onClick={() => navigate("/users")}>
-          Cancel
+          {t("Cancel")}
         </Button>
       </div>
     </div>

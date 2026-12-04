@@ -1,3 +1,4 @@
+import { t, useI18n } from "@/i18n"
 import { AlertTriangle, Loader2, Search } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link } from "react-router"
@@ -39,7 +40,8 @@ const KIND_COLORS: Record<string, string> = {
 }
 
 export function PackagesPage() {
-  useDocumentTitle("Packages")
+  useI18n()
+  useDocumentTitle(t("Packages"))
   const [name, setName] = useState("")
   const [version, setVersion] = useState("")
   const [kind, setKind] = useState<string | null>(null)
@@ -54,7 +56,7 @@ export function PackagesPage() {
   // visit.
   useEffect(() => {
     const hasFilter = name.trim() || version.trim() || kind || devFilter !== "all"
-    const t = setTimeout(async () => {
+    const timer = setTimeout(async () => {
       setLoading(true)
       setError("")
       try {
@@ -75,17 +77,15 @@ export function PackagesPage() {
         setLoading(false)
       }
     }, hasFilter ? 400 : 0)
-    return () => clearTimeout(t)
+    return () => clearTimeout(timer)
   }, [name, version, kind, devFilter])
 
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Packages</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Packages")}</h1>
         <p className="text-sm text-muted-foreground">
-          Search every repo in your org for a package + version. Built for
-          incident response — find which repos are running a vulnerable version
-          in seconds.
+          {t("Search every repo in your org for a package + version. Built for incident response — find which repos are running a vulnerable version in seconds.")}
         </p>
       </div>
 
@@ -93,9 +93,9 @@ export function PackagesPage() {
           {/* Search form */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Search</CardTitle>
+              <CardTitle className="text-base">{t("Search")}</CardTitle>
               <CardDescription>
-                Partial names match. Leave fields blank to skip the filter.
+                {t("Partial names match. Leave fields blank to skip the filter.")}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -103,14 +103,14 @@ export function PackagesPage() {
                 <div className="relative">
                   <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
-                    placeholder="Package name (e.g. lodash)"
+                    placeholder={t("Package name (e.g. lodash)")}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     className="pl-8"
                   />
                 </div>
                 <Input
-                  placeholder="Version (e.g. 4.17.20)"
+                  placeholder={t("Version (e.g. 4.17.20)")}
                   value={version}
                   onChange={(e) => setVersion(e.target.value)}
                   className="font-mono text-xs"
@@ -118,9 +118,9 @@ export function PackagesPage() {
                 <div className="inline-flex rounded-md border">
                   {(
                     [
-                      ["all", "All"],
-                      ["prod", "Prod"],
-                      ["dev", "Dev"],
+                      ["all", t("All")],
+                      ["prod", t("Prod")],
+                      ["dev", t("Dev")],
                     ] as const
                   ).map(([value, label]) => {
                     const active = devFilter === value
@@ -151,7 +151,7 @@ export function PackagesPage() {
                       : "text-muted-foreground hover:bg-muted"
                   }`}
                 >
-                  Any ecosystem
+                  {t("Any ecosystem")}
                 </button>
                 {["npm", "pip", "docker", "go", "rust"].map((k) => {
                   const active = kind === k
@@ -178,15 +178,13 @@ export function PackagesPage() {
           <Card>
             <CardHeader>
               <div className="flex items-center gap-2">
-                <CardTitle className="text-base">Results</CardTitle>
+                <CardTitle className="text-base">{t("Results")}</CardTitle>
                 {loading && (
                   <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
                 )}
                 {!loading && hits.length > 0 && (
                   <Badge variant="secondary" className="tabular-nums">
-                    {hits.length} {hits.length === 1 ? "match" : "matches"} in{" "}
-                    {new Set(hits.map((h) => `${h.owner}/${h.repo}`)).size}{" "}
-                    repos
+                    {t("Matches: {matches} · Repositories: {repos}", { matches: hits.length, repos: new Set(hits.map((h) => `${h.owner}/${h.repo}`)).size })}
                   </Badge>
                 )}
               </div>
@@ -195,25 +193,25 @@ export function PackagesPage() {
               {error && (
                 <div className="mx-6 mb-4 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-                  <span>{error}</span>
+                  <span>{t(error)}</span>
                 </div>
               )}
               {!loading && hits.length === 0 && !error ? (
                 <p className="px-6 py-4 text-sm text-muted-foreground">
                   {name || version || kind || devFilter !== "all"
-                    ? "No packages matched your search."
-                    : "No packages indexed yet. Index a repo to populate this page."}
+                    ? t("No packages matched your search.")
+                    : t("No packages indexed yet. Index a repo to populate this page.")}
                 </p>
               ) : (
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-[90px] pl-6">Ecosystem</TableHead>
-                      <TableHead>Package</TableHead>
-                      <TableHead className="w-[140px]">Version</TableHead>
-                      <TableHead>Repo</TableHead>
-                      <TableHead className="hidden lg:table-cell">Manifest</TableHead>
-                      <TableHead className="w-[60px] pr-6 text-right">Type</TableHead>
+                      <TableHead className="w-[90px] pl-6">{t("Ecosystem")}</TableHead>
+                      <TableHead>{t("Package")}</TableHead>
+                      <TableHead className="w-[140px]">{t("Version")}</TableHead>
+                      <TableHead>{t("Repo")}</TableHead>
+                      <TableHead className="hidden lg:table-cell">{t("Manifest")}</TableHead>
+                      <TableHead className="w-[60px] pr-6 text-right">{t("Type")}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -249,11 +247,11 @@ export function PackagesPage() {
                         <TableCell className="pr-6 text-right">
                           {h.is_dev ? (
                             <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                              dev
+                              {t("dev")}
                             </span>
                           ) : (
                             <span className="text-[10px] uppercase tracking-wide text-muted-foreground/60">
-                              prod
+                              {t("prod")}
                             </span>
                           )}
                         </TableCell>

@@ -5,6 +5,7 @@ import { DashboardLayout } from "@/components/dashboard/layout"
 import { SetupModal } from "@/components/dashboard/setup-modal"
 import { Toaster } from "@/components/ui/sonner"
 import { UninstallModal } from "@/components/dashboard/uninstall-modal"
+import { useI18n } from "@/i18n"
 import { api } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { ActivityPage } from "@/pages/activity"
@@ -32,12 +33,13 @@ import { WebhooksPage } from "@/pages/webhooks"
 const API_BASE = import.meta.env.VITE_API_URL || ""
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n()
   const { user, loading } = useAuth()
 
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center">
-        <p className="text-sm text-muted-foreground">Loading...</p>
+        <p className="text-sm text-muted-foreground">{t("Loading...")}</p>
       </div>
     )
   }
@@ -50,6 +52,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function SetupGuard({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n()
   const { user } = useAuth()
   const [checking, setChecking] = useState(true)
   const [needsSetup, setNeedsSetup] = useState(false)
@@ -74,7 +77,7 @@ function SetupGuard({ children }: { children: React.ReactNode }) {
   if (checking && user?.is_admin) {
     return (
       <div className="flex min-h-screen items-center justify-center">
-        <p className="text-sm text-muted-foreground">Loading...</p>
+        <p className="text-sm text-muted-foreground">{t("Loading...")}</p>
       </div>
     )
   }

@@ -1,3 +1,4 @@
+import { getLocale, t, useI18n } from "@/i18n"
 import { Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -26,7 +27,8 @@ import { useAuth } from "@/lib/auth-context"
 import { useDocumentTitle } from "@/lib/hooks"
 
 export function SettingsPage() {
-  useDocumentTitle("Settings")
+  useI18n()
+  useDocumentTitle(t("Settings"))
   const { user: currentUser } = useAuth()
   const { section = "models" } = useParams()
 
@@ -138,7 +140,7 @@ export function SettingsPage() {
   if (!currentUser?.is_admin) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
-        Admin access required.
+        {t("Admin access required.")}
       </div>
     )
   }
@@ -307,7 +309,7 @@ export function SettingsPage() {
           </label>
           {overridden && (
             <span className="text-[11px] font-semibold text-primary">
-              Overrides <code className="font-mono">mira.yaml</code>
+              {t("Overrides")} <code className="font-mono">mira.yaml</code>
             </span>
           )}
         </div>
@@ -378,7 +380,7 @@ export function SettingsPage() {
           </label>
           {overridden && (
             <span className="text-[11px] font-semibold text-primary">
-              Overrides <code className="font-mono">mira.yaml</code>
+              {t("Overrides")} <code className="font-mono">mira.yaml</code>
             </span>
           )}
         </div>
@@ -449,7 +451,7 @@ export function SettingsPage() {
           </label>
           {overridden && (
             <span className="text-[11px] font-semibold text-primary">
-              Overrides <code className="font-mono">mira.yaml</code>
+              {t("Overrides")} <code className="font-mono">mira.yaml</code>
             </span>
           )}
         </div>
@@ -492,12 +494,12 @@ export function SettingsPage() {
               })
             }}
           >
-            Reset to config value
+            {t("Reset to config value")}
           </Button>
         )}
         {resetPending && (
           <p className="text-xs text-muted-foreground">
-            Reset pending — Save overrides to apply the configuration value.
+            {t("Reset pending — Save overrides to apply the configuration value.")}
           </p>
         )}
       </div>
@@ -507,29 +509,29 @@ export function SettingsPage() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Settings")}</h1>
         <p className="text-sm text-muted-foreground">
-          Configure Mira models and behavior
+          {t("Configure Mira models and behavior")}
         </p>
       </div>
 
       {section === "models" && (
         <Card>
           <CardHeader>
-            <CardTitle>Models</CardTitle>
+            <CardTitle>{t("Models")}</CardTitle>
             <CardDescription>
-              Choose models for indexing and PR reviews
+              {t("Choose models for indexing and PR reviews")}
               {backend &&
-                ` — listed from ${
-                  { openrouter: "OpenRouter", bedrock: "AWS Bedrock" }[
+                t(" — listed from {provider}", {
+                  provider: { openrouter: "OpenRouter", bedrock: "AWS Bedrock" }[
                     backend
-                  ] ?? "your configured endpoint"
-                }`}
+                  ] ?? t("your configured endpoint")
+                })}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm font-medium">Indexing Model</label>
+              <label className="text-sm font-medium">{t("Indexing Model")}</label>
               <ModelCombobox
                 value={indexingModel}
                 onChange={setIndexingModel}
@@ -537,8 +539,7 @@ export function SettingsPage() {
                 configModel={configIndexingModel}
               />
               <p className="text-xs text-muted-foreground">
-                Used to summarize files when building the code index. A cheaper
-                model is recommended since it runs over every file.
+                {t("Used to summarize files when building the code index. A cheaper model is recommended since it runs over every file.")}
               </p>
             </div>
             {httpBackend ? (
@@ -547,7 +548,7 @@ export function SettingsPage() {
                   className="text-sm font-medium"
                   htmlFor="indexing-temperature-mode"
                 >
-                  Indexing Temperature
+                  {t("Indexing Temperature")}
                 </label>
                 <Select
                   value={temperatureMode}
@@ -561,12 +562,12 @@ export function SettingsPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="inherit">
-                      Inherit deployment config
+                      {t("Inherit deployment config")}
                     </SelectItem>
                     <SelectItem value="omit">
-                      Provider default (omit)
+                      {t("Provider default (omit)")}
                     </SelectItem>
-                    <SelectItem value="custom">Custom number</SelectItem>
+                    <SelectItem value="custom">{t("Custom number")}</SelectItem>
                   </SelectContent>
                 </Select>
                 {temperatureMode === "custom" && (
@@ -575,7 +576,7 @@ export function SettingsPage() {
                       htmlFor="indexing-temperature-value"
                       className="text-sm"
                     >
-                      Custom indexing temperature
+                      {t("Custom indexing temperature")}
                     </label>
                     <Input
                       id="indexing-temperature-value"
@@ -595,27 +596,23 @@ export function SettingsPage() {
                     role="alert"
                     className="text-xs text-destructive"
                   >
-                    {temperatureError}
+                    {t(temperatureError)}
                   </p>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  Deployment config:{" "}
-                  {configTemperature === "omit" ? "omit" : configTemperature}.{" "}
-                  Saved source:{" "}
-                  {temperatureSource === "config"
-                    ? "deployment config"
-                    : "dashboard"}
-                  . Applies to code-index summaries only. Reasoning effort is
-                  unchanged; existing reasoning policy may omit temperature.
+                  {t("Deployment config: {temperature}. Saved source: {source}. Applies to code-index summaries only. Reasoning effort is unchanged; existing reasoning policy may omit temperature.", {
+                    temperature: configTemperature === "omit" ? "omit" : configTemperature.toLocaleString(getLocale()),
+                    source: temperatureSource === "config" ? t("deployment config") : t("dashboard"),
+                  })}
                 </p>
               </div>
             ) : modelsLoaded ? (
               <p className="text-xs text-muted-foreground">
-                Indexing temperature is managed by this backend.
+                {t("Indexing temperature is managed by this backend.")}
               </p>
             ) : null}
             <div className="space-y-2">
-              <label className="text-sm font-medium">Review Model</label>
+              <label className="text-sm font-medium">{t("Review Model")}</label>
               <ModelCombobox
                 value={reviewModel}
                 onChange={setReviewModel}
@@ -623,12 +620,11 @@ export function SettingsPage() {
                 configModel={configReviewModel}
               />
               <p className="text-xs text-muted-foreground">
-                Used to analyze PRs and post review comments. A more powerful
-                model gives better review quality.
+                {t("Used to analyze PRs and post review comments. A more powerful model gives better review quality.")}
               </p>
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium">Security Model</label>
+              <label className="text-sm font-medium">{t("Security Model")}</label>
               <ModelCombobox
                 value={securityModel}
                 onChange={setSecurityModel}
@@ -636,14 +632,12 @@ export function SettingsPage() {
                 configModel={configSecurityModel}
               />
               <p className="text-xs text-muted-foreground">
-                Used for the dedicated security pass. Defaults to the review
-                model — set a cheaper one only if you accept lower security
-                recall.
+                {t("Used for the dedicated security pass. Defaults to the review model — set a cheaper one only if you accept lower security recall.")}
               </p>
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">
-                Review Thinking Mode
+                {t("Review Thinking Mode")}
               </label>
               <Select value={thinkingMode} onValueChange={setThinkingMode}>
                 <SelectTrigger>
@@ -652,21 +646,18 @@ export function SettingsPage() {
                 <SelectContent>
                   {thinkingOptions.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
+                      {t(opt.label)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                Extended reasoning budget for reviews — improves depth on
-                capable models at the cost of latency and tokens. Works on
-                OpenRouter and Bedrock (Claude); on other endpoints it's skipped
-                automatically when unsupported.
+                {t("Extended reasoning budget for reviews — improves depth on capable models at the cost of latency and tokens. Works on OpenRouter and Bedrock (Claude); on other endpoints it's skipped automatically when unsupported.")}
               </p>
             </div>
             {backend !== "bedrock" && (
               <div className="space-y-2">
-                <label className="text-sm font-medium">API Protocol</label>
+                <label className="text-sm font-medium">{t("API Protocol")}</label>
                 <Select value={apiStyle} onValueChange={setApiStyle}>
                   <SelectTrigger>
                     <SelectValue />
@@ -674,26 +665,24 @@ export function SettingsPage() {
                   <SelectContent>
                     {apiStyleOptions.map((opt) => (
                       <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
+                        {t(opt.label)}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">
-                  Protocol used to talk to this endpoint. Responses API requires
-                  a server exposing /responses (OpenAI and compatible proxies);
-                  Chat Completions works everywhere.
+                  {t("Protocol used to talk to this endpoint. Responses API requires a server exposing /responses (OpenAI and compatible proxies); Chat Completions works everywhere.")}
                 </p>
               </div>
             )}
             {!modelsLoaded && !modelsError && (
               <p role="status" className="text-sm text-muted-foreground">
-                Loading model settings…
+                {t("Loading model settings…")}
               </p>
             )}
             {modelsError && (
               <p role="alert" className="text-sm text-destructive">
-                {modelsError}
+                {t(modelsError)}
               </p>
             )}
             <div className="flex items-center gap-3">
@@ -705,10 +694,10 @@ export function SettingsPage() {
                 {savingModels && (
                   <Loader2 className="mr-2 h-3 w-3 animate-spin" />
                 )}
-                Save
+                {t("Save")}
               </Button>
               {modelsSaved && (
-                <span className="text-xs text-muted-foreground">Saved</span>
+                <span className="text-xs text-muted-foreground">{t("Saved")}</span>
               )}
             </div>
           </CardContent>
@@ -718,25 +707,20 @@ export function SettingsPage() {
       {section === "review" && (
         <Card>
           <CardHeader>
-            <CardTitle>Review behaviour overrides</CardTitle>
+            <CardTitle>{t("Review behaviour overrides")}</CardTitle>
             <CardDescription>
-              Tune the noise filter and review knobs without restarting the
-              server. These overrides deep-merge over{" "}
-              <code className="text-xs">mira.yaml</code> and apply to every repo
-              this Mira instance reviews. Per-repo{" "}
-              <code className="text-xs">.mira.yml</code> files still take
-              precedence for individual repos.
+              {t("Tune the noise filter and review knobs without restarting the server. These overrides deep-merge over {deploymentConfig} and apply to every repo this Mira instance reviews. Per-repo {repoConfig} files still take precedence for individual repos.", { deploymentConfig: "mira.yaml", repoConfig: ".mira.yml" })}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
             <div>
-              <h3 className="mb-3 text-sm font-semibold">Filter</h3>
+              <h3 className="mb-3 text-sm font-semibold">{t("Filter")}</h3>
               <div className="space-y-4">
                 {numField(
                   "filter",
                   "confidence_threshold",
-                  "Confidence threshold",
-                  "Drop comments the LLM rated below this confidence (0.0–1.0). Lower = more comments survive.",
+                  t("Confidence threshold"),
+                  t("Drop comments the LLM rated below this confidence (0.0–1.0). Lower = more comments survive."),
                   "0.1",
                   0,
                   1
@@ -744,78 +728,78 @@ export function SettingsPage() {
                 {numField(
                   "filter",
                   "max_comments",
-                  "Max comments per PR",
-                  "Hard cap on inline comments per PR. Most severe + most confident N are kept.",
+                  t("Max comments per PR"),
+                  t("Hard cap on inline comments per PR. Most severe + most confident N are kept."),
                   "1",
                   1
                 )}
                 {numField(
                   "filter",
                   "max_files",
-                  "Max files",
-                  "Cap on files reviewed in a single PR. PRs above this are partially reviewed.",
+                  t("Max files"),
+                  t("Cap on files reviewed in a single PR. PRs above this are partially reviewed."),
                   "1",
                   1
                 )}
                 {strListField(
                   "filter",
                   "allowed_base_branches",
-                  "Auto-reviewed destination branches",
-                  "Comma-separated globs of base (target) branches that get automatic reviews — e.g. 'main, dev*, release/*'. Empty means every branch is auto-reviewed. Individual repos can replace this on their Review Policy tab."
+                  t("Auto-reviewed destination branches"),
+                  t("Comma-separated globs of base (target) branches that get automatic reviews — e.g. 'main, dev*, release/*'. Empty means every branch is auto-reviewed. Individual repos can replace this on their Review Policy tab.")
                 )}
               </div>
             </div>
 
             <div>
-              <h3 className="mb-3 text-sm font-semibold">Review</h3>
+              <h3 className="mb-3 text-sm font-semibold">{t("Review")}</h3>
               <div className="space-y-4">
                 {boolField(
                   "review",
                   "walkthrough",
-                  "Post walkthrough comment",
-                  "Top-level summary comment with file coverage and per-severity stats."
+                  t("Post walkthrough comment"),
+                  t("Top-level summary comment with file coverage and per-severity stats.")
                 )}
                 {boolField(
                   "review",
                   "self_critique",
-                  "Self-critique pass",
-                  "Second-pass LLM critique on each draft comment. Drops confident-but-wrong findings at the cost of latency."
+                  t("Self-critique pass"),
+                  t("Second-pass LLM critique on each draft comment. Drops confident-but-wrong findings at the cost of latency.")
                 )}
                 {boolField(
                   "review",
                   "security_pass",
-                  "Security review pass",
-                  "Dedicated security pass (XSS, injection, auth, CSRF, SSRF, deserialization, crypto) merged with the main review."
+                  t("Security review pass"),
+                  t("Dedicated security pass (XSS, injection, auth, CSRF, SSRF, deserialization, crypto) merged with the main review.")
                 )}
                 {boolField(
                   "review",
                   "blast_radius",
-                  "Blast radius",
-                  "Lists dependent repositories that import code touched by this PR in the walkthrough comment."
+                  t("Blast radius"),
+                  t("Lists dependent repositories that import code touched by this PR in the walkthrough comment.")
                 )}
                 {boolField(
                   "review",
                   "dependency_overlap",
-                  "Duplicate dependency check",
-                  "Warns when a PR adds a dependency that duplicates an existing one (e.g. a second table or HTTP-client library)."
+                  t("Duplicate dependency check"),
+                  t("Warns when a PR adds a dependency that duplicates an existing one (e.g. a second table or HTTP-client library).")
                 )}
                 {boolField(
                   "review",
                   "auto_resolve_conversations",
-                  "Auto-resolve conversations",
-                  "Automatically resolve bot review threads the LLM verifies as fixed on each review. Turn off to leave comments open until a human resolves them."
+                  t("Auto-resolve conversations"),
+                  t("Automatically resolve bot review threads the LLM verifies as fixed on each review. Turn off to leave comments open until a human resolves them.")
                 )}
                 {boolField(
                   "review",
                   "review_on_synchronize",
-                  "Review on every push",
-                  "When enabled, Mira reviews every new commit pushed to a PR. Disable to only review on PR open or manual @bot_name review."
+                  t("Review on every push"),
+                  t("When enabled, Mira reviews every new commit pushed to a PR. Disable to only review on PR open or manual @bot_name review.")
                 )}
                 {numField(
                   "review",
                   "max_concurrent_chunks",
-                  "Max concurrent chunks",
-                  "Parallelism for chunk reviews (1–20). Raise if your LLM provider can handle it.",
+                  t("Max concurrent chunks"),
+                  t("Parallelism for chunk reviews (1–20). Raise if your LLM provider can handle it."),
                   "1",
                   1,
                   20
@@ -833,10 +817,10 @@ export function SettingsPage() {
                   {savingOverrides && (
                     <Loader2 className="mr-2 h-3 w-3 animate-spin" />
                   )}
-                  Save overrides
+                  {t("Save overrides")}
                 </Button>
                 {overridesSaved && (
-                  <span className="text-xs text-muted-foreground">Saved</span>
+                  <span className="text-xs text-muted-foreground">{t("Saved")}</span>
                 )}
               </div>
               {fieldErrors._global && (

@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown } from "lucide-react"
 import type { ReactNode } from "react"
 
@@ -23,7 +24,7 @@ export function DataTable<T>({
   table,
   rowKey,
   loading = false,
-  emptyMessage = "No results.",
+  emptyMessage,
   onRowClick,
 }: {
   table: DataTableApi<T>
@@ -32,6 +33,7 @@ export function DataTable<T>({
   emptyMessage?: ReactNode
   onRowClick?: (row: T) => void
 }) {
+  const { t } = useI18n()
   const { columns, rows, sort, toggleSort } = table
   const skeletonRows = table.paginate ? Math.min(table.pageSize, 8) : 6
 
@@ -97,7 +99,7 @@ export function DataTable<T>({
         ) : (
           <TableRow>
             <TableCell colSpan={columns.length} className="py-8 text-center text-muted-foreground">
-              {emptyMessage}
+              {emptyMessage ?? t("No results.")}
             </TableCell>
           </TableRow>
         )}
@@ -108,20 +110,21 @@ export function DataTable<T>({
 
 /** Pagination controls for a DataTable — render it wherever you like (e.g. below the card). */
 export function DataTablePagination<T>({ table }: { table: DataTableApi<T> }) {
+  const { t } = useI18n()
   if (!table.paginate || table.total === 0) return null
   const { page, totalPages, setPage, pageSize, total } = table
   return (
     <div className="flex items-center justify-between text-sm text-muted-foreground">
       <span>
-        {page * pageSize + 1}–{Math.min((page + 1) * pageSize, total)} of {total}
+        {t("{start}–{end} of {total}", { start: page * pageSize + 1, end: Math.min((page + 1) * pageSize, total), total })}
       </span>
       <div className="flex items-center gap-2">
         <Button variant="outline" size="sm" onClick={() => setPage(page - 1)} disabled={page <= 0}>
           <ChevronLeft className="h-4 w-4" />
-          Prev
+          {t("Prev")}
         </Button>
         <span className="tabular-nums">
-          Page {page + 1} of {totalPages}
+          {t("Page {page} of {total}", { page: page + 1, total: totalPages })}
         </span>
         <Button
           variant="outline"
@@ -129,7 +132,7 @@ export function DataTablePagination<T>({ table }: { table: DataTableApi<T> }) {
           onClick={() => setPage(page + 1)}
           disabled={page >= totalPages - 1}
         >
-          Next
+          {t("Next")}
           <ChevronRight className="h-4 w-4" />
         </Button>
       </div>

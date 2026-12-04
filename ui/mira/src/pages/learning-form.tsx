@@ -1,3 +1,4 @@
+import { t, useI18n } from "@/i18n"
 import { ChevronLeft, Loader2, Trash2 } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
@@ -35,6 +36,7 @@ function parseDetail(e: unknown): string {
 }
 
 export function LearningFormPage() {
+  useI18n()
   const { user } = useAuth()
   const isAdmin = !!user?.is_admin
   const username = user?.username ?? ""
@@ -48,7 +50,7 @@ export function LearningFormPage() {
   const editRepo = params.get("repo") ?? ""
   const editId = params.get("id")
   const isEdit = Boolean(editId)
-  useDocumentTitle(isEdit ? "Edit learning" : "Add learning")
+  useDocumentTitle(isEdit ? t("Edit learning") : t("Add learning"))
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -95,7 +97,7 @@ export function LearningFormPage() {
   if (isEdit && !loading && !canEdit) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
-        You can only edit your own learnings while they're pending approval.
+        {t("You can only edit your own learnings while they're pending approval.")}
       </div>
     )
   }
@@ -126,15 +128,15 @@ export function LearningFormPage() {
       }
       toast.success(
         isEdit
-          ? "Learning saved"
+          ? t("Learning saved")
           : isAdmin
-            ? "Learning added"
-            : "Submitted for approval",
+            ? t("Learning added")
+            : t("Submitted for approval"),
       )
       navigate(isEdit || isAdmin ? "/learnings" : "/learnings?tab=pending")
     } catch (e) {
       setError(parseDetail(e))
-      toast.error("Couldn't save learning", { description: parseDetail(e) })
+      toast.error(t("Couldn't save learning"), { description: parseDetail(e) })
     } finally {
       setSaving(false)
     }
@@ -145,11 +147,11 @@ export function LearningFormPage() {
     setError(null)
     try {
       await api.deleteLearnedRule(editOwner, editRepo, Number(editId))
-      toast.success("Learning deleted")
+      toast.success(t("Learning deleted"))
       navigate("/learnings")
     } catch (e) {
       setError(parseDetail(e))
-      toast.error("Couldn't delete learning", { description: parseDetail(e) })
+      toast.error(t("Couldn't delete learning"), { description: parseDetail(e) })
     }
   }
 
@@ -159,41 +161,41 @@ export function LearningFormPage() {
         onClick={() => navigate("/learnings")}
         className="flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
       >
-        <ChevronLeft className="h-4 w-4" /> Learnings
+        <ChevronLeft className="h-4 w-4" /> {t("Learnings")}
       </button>
 
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          {isEdit ? "Edit learning" : "Add learning"}
+          {isEdit ? t("Edit learning") : t("Add learning")}
         </h1>
         <p className="text-sm text-muted-foreground">
           {isEdit
-            ? "Update this learned rule."
+            ? t("Update this learned rule.")
             : isAdmin
-              ? "Author a rule directly — it's approved immediately and feeds future reviews."
-              : "Suggest a rule — it'll be sent to the approval queue for an admin to review before it affects reviews."}
+              ? t("Author a rule directly — it's approved immediately and feeds future reviews.")
+              : t("Suggest a rule — it'll be sent to the approval queue for an admin to review before it affects reviews.")}
         </p>
       </div>
 
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+          <Loader2 className="h-4 w-4 animate-spin" /> {t("Loading…")}
         </div>
       ) : (
         <>
           <Card>
             <CardHeader>
-              <CardTitle>Details</CardTitle>
+              <CardTitle>{t("Details")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">Repo</label>
+                <label className="text-sm font-medium">{t("Repo")}</label>
                 {isEdit ? (
                   <div className="font-mono text-sm">{repoKey}</div>
                 ) : (
                   <Select value={repoKey} onValueChange={setRepoKey}>
                     <SelectTrigger>
-                      <SelectValue placeholder="Select a repo" />
+                      <SelectValue placeholder={t("Select a repo")} />
                     </SelectTrigger>
                     <SelectContent>
                       {repos.map((r) => (
@@ -208,12 +210,12 @@ export function LearningFormPage() {
 
               <div className="space-y-2">
                 <label className="text-sm font-medium" htmlFor="lr-text">
-                  Rule
+                  {t("Rule")}
                 </label>
                 <Textarea
                   id="lr-text"
                   rows={4}
-                  placeholder="e.g. Don't flag missing docstrings on internal helpers."
+                  placeholder={t("e.g. Don't flag missing docstrings on internal helpers.")}
                   value={ruleText}
                   onChange={(e) => setRuleText(e.target.value)}
                 />
@@ -222,7 +224,7 @@ export function LearningFormPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <label className="text-sm font-medium" htmlFor="lr-category">
-                    Category
+                    {t("Category")}
                   </label>
                   <Input
                     id="lr-category"
@@ -232,11 +234,11 @@ export function LearningFormPage() {
                 </div>
                 <div className="space-y-2">
                   <label className="text-sm font-medium" htmlFor="lr-path">
-                    Path pattern (optional)
+                    {t("Path pattern (optional)")}
                   </label>
                   <Input
                     id="lr-path"
-                    placeholder="e.g. tests/"
+                    placeholder={t("e.g. tests/")}
                     value={pathPattern}
                     onChange={(e) => setPathPattern(e.target.value)}
                   />
@@ -245,16 +247,16 @@ export function LearningFormPage() {
             </CardContent>
           </Card>
 
-          {error && <p className="text-sm break-words text-destructive">{error}</p>}
+          {error && <p className="text-sm break-words text-destructive">{t(error)}</p>}
 
           <div className="flex items-center justify-between">
             <div className="flex gap-2">
               <Button onClick={save} disabled={saving || !ruleText.trim() || !repoKey}>
                 {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {isEdit ? "Save changes" : "Add learning"}
+                {isEdit ? t("Save changes") : t("Add learning")}
               </Button>
               <Button variant="ghost" onClick={() => navigate("/learnings")}>
-                Cancel
+                {t("Cancel")}
               </Button>
             </div>
             {isEdit && isAdmin && (
@@ -262,12 +264,12 @@ export function LearningFormPage() {
                 variant="ghost"
                 className="text-destructive"
                 destructive
-                dialogTitle="Delete learning?"
-                dialogDescription="This permanently removes the rule. This cannot be undone."
-                confirmLabel="Delete"
+                dialogTitle={t("Delete learning?")}
+                dialogDescription={t("This permanently removes the rule. This cannot be undone.")}
+                confirmLabel={t("Delete")}
                 onConfirm={remove}
               >
-                <Trash2 className="mr-2 h-4 w-4" /> Delete
+                <Trash2 className="mr-2 h-4 w-4" /> {t("Delete")}
               </ConfirmButton>
             )}
           </div>

@@ -20,12 +20,14 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { RelationshipGraph } from "@/components/dashboard/relationship-graph"
+import { useI18n } from "@/i18n"
 import { api } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { useAsync, useDocumentTitle } from "@/lib/hooks"
 
 export function RelationshipsPage() {
-  useDocumentTitle("Relationships")
+  const { t, locale } = useI18n()
+  useDocumentTitle(t("Relationships"))
   // Overrides and custom edges rewrite the graph every blast-radius reads, so
   // only admins may change them (the API rejects other users' writes with 403).
   const { user } = useAuth()
@@ -71,16 +73,15 @@ export function RelationshipsPage() {
     <div className="space-y-6 p-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          Cross-Repo Relationships
+          {t("Cross-Repo Relationships")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          How your repositories reference each other — useful for tracing the
-          impact of a change before merging.
+          {t("How your repositories reference each other — useful for tracing the impact of a change before merging.")}
         </p>
       </div>
 
       {loading && (
-        <p className="text-sm text-muted-foreground">Loading...</p>
+        <p className="text-sm text-muted-foreground">{t("Loading...")}</p>
       )}
       {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -89,15 +90,13 @@ export function RelationshipsPage() {
           {/* Graph — primary view */}
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Dependency Graph</CardTitle>
+              <CardTitle>{t("Dependency Graph")}</CardTitle>
               <CardDescription>
-                Each circle is a repo; lines show how they reference each
-                other. Drag to rearrange, click a repo to open it.
+                {t("Each circle is a repo; lines show how they reference each other. Drag to rearrange, click a repo to open it.")}
                 {displayData.groups.length > 0 && (
                   <>
                     {" "}
-                    Colour-coded clusters group repos that share heavy mutual
-                    references.
+                    {t("Colour-coded clusters group repos that share heavy mutual references.")}
                   </>
                 )}
               </CardDescription>
@@ -115,20 +114,15 @@ export function RelationshipsPage() {
             <CardHeader>
               <div className="flex items-center justify-between">
                 <div>
-                  <CardTitle>Connections</CardTitle>
+                  <CardTitle>{t("Connections")}</CardTitle>
                   <CardDescription>
                     {displayData.edges.length === 0
-                      ? "No cross-repo references detected yet."
-                      : `${displayData.edges.length} reference${
-                          displayData.edges.length === 1 ? "" : "s"
-                        } across ${
-                          new Set(
-                            displayData.edges.flatMap((e) => [
-                              e.source_repo,
-                              e.target_repo,
-                            ]),
-                          ).size
-                        } repos.${canEdit ? " Approve, dismiss, or add your own." : ""}`}
+                      ? t("No cross-repo references detected yet.")
+                      : t("References: {references}. Repositories: {repos}.", {
+                          references: displayData.edges.length.toLocaleString(locale),
+                          repos: new Set(displayData.edges.flatMap((e) => [e.source_repo, e.target_repo])).size.toLocaleString(locale),
+                        })}
+                    {canEdit && displayData.edges.length > 0 && ` ${t("Approve, dismiss, or add your own.")}`}
                   </CardDescription>
                 </div>
                 {canEdit && (
@@ -136,7 +130,7 @@ export function RelationshipsPage() {
                     size="sm"
                     onClick={() => setShowAddEdge(!showAddEdge)}
                   >
-                    <Plus className="mr-1 h-3 w-3" /> Add
+                    <Plus className="mr-1 h-3 w-3" /> {t("Add")}
                   </Button>
                 )}
               </div>
@@ -152,7 +146,7 @@ export function RelationshipsPage() {
                       }
                     >
                       <SelectTrigger>
-                        <SelectValue placeholder="Source repo..." />
+                        <SelectValue placeholder={t("Source repo...")} />
                       </SelectTrigger>
                       <SelectContent>
                         {allRepoNames.map((r) => (
@@ -169,7 +163,7 @@ export function RelationshipsPage() {
                       }
                     >
                       <SelectTrigger>
-                        <SelectValue placeholder="Target repo..." />
+                        <SelectValue placeholder={t("Target repo...")} />
                       </SelectTrigger>
                       <SelectContent>
                         {allRepoNames
@@ -183,7 +177,7 @@ export function RelationshipsPage() {
                     </Select>
                   </div>
                   <Input
-                    placeholder="Reason (e.g. shares database, calls internal API)"
+                    placeholder={t("Reason (e.g. shares database, calls internal API)")}
                     value={newEdge.reason}
                     onChange={(e) =>
                       setNewEdge({ ...newEdge, reason: e.target.value })
@@ -195,14 +189,14 @@ export function RelationshipsPage() {
                       onClick={addCustomEdge}
                       disabled={!newEdge.source || !newEdge.target}
                     >
-                      Add
+                      {t("Add")}
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
                       onClick={() => setShowAddEdge(false)}
                     >
-                      Cancel
+                      {t("Cancel")}
                     </Button>
                   </div>
                 </div>
@@ -233,13 +227,14 @@ export function RelationshipsPage() {
                           </Link>
                         </div>
                         <Badge variant="outline" className="ml-3 shrink-0">
-                          {e.kind}
+                          {e.kind === "external_ref" ? t("External reference") : e.kind === "custom" ? t("Custom") : e.kind}
                         </Badge>
                         {canEdit && (
                           <div className="ml-3 flex shrink-0 gap-1">
                             <Button
                               size="icon"
                               variant="ghost"
+                              aria-label={t("Confirm connection")}
                               className="h-8 w-8 text-muted-foreground hover:text-foreground"
                               onClick={() =>
                                 confirmEdge(e.source_repo, e.target_repo)
@@ -250,6 +245,7 @@ export function RelationshipsPage() {
                             <Button
                               size="icon"
                               variant="ghost"
+                              aria-label={t("Dismiss connection")}
                               className="h-8 w-8 text-muted-foreground hover:text-destructive"
                               onClick={() =>
                                 denyEdge(e.source_repo, e.target_repo)
