@@ -490,7 +490,7 @@ class GitHubProvider(BaseProvider):
 
         review_comments: list[dict[str, str | int]] = []
         for comment in result.comments:
-            body = _format_comment_body(comment, bot_name=bot_name)
+            body = strip_score_markers(_format_comment_body(comment, bot_name=bot_name))
             rc: dict[str, str | int] = {
                 "path": comment.path,
                 "body": body,

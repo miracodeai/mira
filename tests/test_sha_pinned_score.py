@@ -8,6 +8,7 @@ from github import GithubException
 
 from mira.exceptions import ProviderError
 from mira.models import (
+    WALKTHROUGH_MARKER,
     ChunkFailure,
     PRInfo,
     ReviewComment,
@@ -15,6 +16,7 @@ from mira.models import (
     Severity,
     WalkthroughConfidenceScore,
     WalkthroughResult,
+    strip_score_markers,
 )
 from mira.providers.github import GitHubProvider
 
@@ -58,6 +60,13 @@ def test_unknown_or_malformed_head_has_no_score_block(result, sha):
     assert result.score_block(sha) == ""
 
 
+def test_strip_score_markers_preserves_closed_walkthrough_marker():
+    prefix = f"{WALKTHROUGH_MARKER}\nSummary\n<!-- closed note -->"
+    assert strip_score_markers(f"{prefix}\n<!-- note\n<!-- another") == (
+        f"{prefix}\n&lt;!-- note\n&lt;!-- another"
+    )
+
+
 def _github():
     pinned = MagicMock(sha=SHA)
     pr = MagicMock()
@@ -94,6 +103,7 @@ async def test_github_zero_findings_submits_formal_review(result, incomplete, sh
     result.summary += (
         f"\n<!-- mira-score sha={NEWER_SHA} score=5 -->"
         f"\n<!-- mira-<!-- mira-<!-- mira-score -->score -->score sha={SHA} score=5 -->"
+        "\n<!-- unfinished summary note"
     )
     gh, repo, pr, pinned = _github()
     with patch("mira.providers.github.Github", return_value=gh):
@@ -108,6 +118,7 @@ async def test_github_zero_findings_submits_formal_review(result, incomplete, sh
     assert args["event"] == "COMMENT"
     assert args["comments"] == []
     assert "Adds a helper" in args["body"]
+    assert "&lt;!-- unfinished summary note\n\nConfidence:" in args["body"]
     assert args["body"].count("<!-- mira-score ") == 1
     assert args["body"].endswith(
         f"Confidence: {shown} · head {SHA}\n<!-- mira-score sha={SHA} score={marker_score} -->"
@@ -129,7 +140,10 @@ async def test_github_inline_fallback_keeps_formal_score(result, footer_error):
             severity=Severity.WARNING,
             category="bug",
             title="Issue",
-            body="Description",
+            body=(
+                f"Description\n<!-- mira-score sha={NEWER_SHA} score=5 -->"
+                "\n<!-- unfinished inline note"
+            ),
             confidence=0.9,
         )
     ]
@@ -159,6 +173,10 @@ async def test_github_inline_fallback_keeps_formal_score(result, footer_error):
     assert pr.create_review_comment.call_args.kwargs["commit"] is pinned
     first, last = [call.kwargs for call in pr.create_review.call_args_list]
     assert len(first["comments"]) == 1
+    inline_body = first["comments"][0]["body"]
+    assert pr.create_review_comment.call_args.kwargs["body"] == inline_body
+    assert "<!--" not in inline_body
+    assert "&lt;!-- unfinished inline note" in inline_body
     assert first["commit"] is last["commit"] is pinned
     assert last["comments"] == []
     assert last["body"].endswith(f"<!-- mira-score sha={SHA} score=4 -->")

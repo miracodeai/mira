@@ -13,12 +13,15 @@ _SCORE_MARKER = re.compile(r"<!--\s*mira-score(?=\s|-->).*?-->", re.IGNORECASE |
 
 
 def strip_score_markers(body: str) -> str:
-    """Remove score markers from content that did not come from the review engine."""
+    """Remove untrusted score markers and escape unclosed HTML comments."""
     while True:
         # Removing one marker can join the surrounding text into another one.
         body, removed = _SCORE_MARKER.subn("", body)
         if not removed:
-            return body
+            break
+
+    prefix, closer, tail = body.rpartition("-->")
+    return prefix + closer + tail.replace("<!--", "&lt;!--")
 
 
 class FileChangeType(enum.Enum):
