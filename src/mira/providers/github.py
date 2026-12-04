@@ -27,6 +27,7 @@ from mira.models import (
     ReviewComment,
     ReviewResult,
     UnresolvedThread,
+    strip_score_markers,
 )
 from mira.providers.base import CHECK_RUN_NAME, BaseProvider, CheckConclusion
 
@@ -479,7 +480,8 @@ class GitHubProvider(BaseProvider):
         result: ReviewResult,
         bot_name: str = "miracodeai",
     ) -> list[int]:
-        if not result.comments:
+        score_block = result.score_block(pr_info.head_sha)
+        if not result.comments and not score_block:
             return []
 
         # The line GitHub anchors a comment to (the end line for multi-line).
@@ -488,7 +490,7 @@ class GitHubProvider(BaseProvider):
 
         review_comments: list[dict[str, str | int]] = []
         for comment in result.comments:
-            body = _format_comment_body(comment, bot_name=bot_name)
+            body = strip_score_markers(_format_comment_body(comment, bot_name=bot_name))
             rc: dict[str, str | int] = {
                 "path": comment.path,
                 "body": body,
@@ -511,14 +513,21 @@ class GitHubProvider(BaseProvider):
         # dependency graph sits downstream of this PR. Read-only, fail-soft:
         # no graph for this repo (or no /graphs mount) adds nothing and does
         # not even fetch the PR file list (see mira.graphify_impact).
-        if review_body and graphify_impact.has_repo(pr_info.repo):
+        if review_body and result.comments:
             try:
-                changed_paths = await self.get_pr_files(pr_info.owner, pr_info.repo, pr_info.number)
-                review_body += graphify_impact.impact_section(
-                    pr_info.owner, pr_info.repo, changed_paths
-                )
+                if graphify_impact.has_repo(pr_info.repo):
+                    changed_paths = await self.get_pr_files(
+                        pr_info.owner, pr_info.repo, pr_info.number
+                    )
+                    review_body += graphify_impact.impact_section(
+                        pr_info.owner, pr_info.repo, changed_paths
+                    )
             except Exception:  # noqa: BLE001
                 logger.debug("graphify impact annotation skipped", exc_info=True)
+
+        review_body = strip_score_markers(review_body).rstrip()
+        if score_block:
+            review_body = f"{review_body}\n\n{score_block}" if review_body else score_block
 
         token = await self._resolve_token()
         gh = self._make_client(token)
@@ -528,17 +537,20 @@ class GitHubProvider(BaseProvider):
             gh_repo = gh.get_repo(f"{pr_info.owner}/{pr_info.repo}")
             pr = gh_repo.get_pull(pr_info.number)
 
-            commits = list(pr.get_commits())
-            if not commits:
-                raise ProviderError("PR has no commits")
-            latest_commit = commits[-1]
+            if score_block:
+                reviewed_commit = gh_repo.get_commit(pr_info.head_sha.lower())
+            else:
+                commits = list(pr.get_commits())
+                if not commits:
+                    raise ProviderError("PR has no commits")
+                reviewed_commit = commits[-1]
 
             # GitHub comment IDs aligned to result.comments (0 = unknown).
             ids = [0] * len(result.comments)
 
             try:
                 review = pr.create_review(
-                    commit=latest_commit,
+                    commit=reviewed_commit,
                     body=review_body,
                     event="COMMENT",
                     comments=review_comments,  # type: ignore[arg-type]
@@ -558,7 +570,7 @@ class GitHubProvider(BaseProvider):
                     logger.debug("Could not map review comment IDs", exc_info=True)
                 return ids
             except GithubException as exc:
-                if exc.status != 422:
+                if exc.status != 422 or not review_comments:
                     raise
                 logger.warning(
                     "Batch review failed (422: %s), falling back to individual comments",
@@ -573,7 +585,7 @@ class GitHubProvider(BaseProvider):
                 try:
                     kwargs: dict = {
                         "body": rc["body"],
-                        "commit": latest_commit,
+                        "commit": reviewed_commit,
                         "path": rc["path"],
                     }
                     if "line" in rc:
@@ -582,7 +594,7 @@ class GitHubProvider(BaseProvider):
                         kwargs["start_line"] = rc["start_line"]
                     logger.info(
                         "POST /comments commit=%s path=%s line=%s body_len=%d",
-                        getattr(latest_commit, "sha", "?")[:8],
+                        getattr(reviewed_commit, "sha", "?")[:8],
                         kwargs.get("path"),
                         kwargs.get("line"),
                         len(kwargs.get("body", "")),
@@ -601,16 +613,21 @@ class GitHubProvider(BaseProvider):
                     else:
                         raise
 
-            # If every inline failed, post the summary alone so the review still shows up.
-            if posted == 0 and review_body:
+            # The score needs a formal review, even when the findings posted individually.
+            if (posted == 0 or score_block) and review_body:
                 try:
                     pr.create_review(
-                        commit=latest_commit,
+                        commit=reviewed_commit,
                         body=review_body,
                         event="COMMENT",
                         comments=[],
                     )
-                except GithubException as exc:
+                except _RETRYABLE as exc:
+                    if score_block:
+                        # Retrying the batch can repost the individual comments above.
+                        raise ProviderError("Failed to post formal review score") from exc
+                    if not isinstance(exc, GithubException):
+                        raise
                     logger.warning(
                         "Summary-only fallback also failed (%s): %s",
                         exc.status,

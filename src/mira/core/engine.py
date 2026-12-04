@@ -6,7 +6,7 @@ import contextlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -58,6 +58,7 @@ from mira.models import (
     BotThreadRecord,
     ChunkFailure,
     FileChangeType,
+    FileDiff,
     KeyIssue,
     OverlapFinding,
     PRFingerprint,
@@ -71,6 +72,7 @@ from mira.models import (
     WalkthroughResult,
     _format_stats_breakdown,
     build_review_stats,
+    strip_score_markers,
 )
 from mira.providers.base import BaseProvider, CheckConclusion
 from mira.security.secrets_scan import scan_secrets
@@ -587,6 +589,15 @@ def filter_blast_radius_for_visibility(
     return [d for d in dependents if dependent_private(d["repo"]) is False]
 
 
+class _ReviewPublicationError(Exception):
+    """A completed review could not be published by the provider."""
+
+    def __init__(self, result: ReviewResult, error: Exception) -> None:
+        super().__init__(str(error))
+        self.result = result
+        self.error = error
+
+
 class ReviewEngine:
     """Orchestrates the full PR review pipeline."""
 
@@ -655,6 +666,11 @@ class ReviewEngine:
             "failure",
             "Code Review Failed",
             "The review stopped due to an unexpected error and did not produce findings.",
+        ),
+        "publication_failed": (
+            "failure",
+            "Code Review Publication Failed",
+            "Mira completed the review. Publication of the formal review failed.",
         ),
         "neutral": (
             "neutral",
@@ -888,7 +904,19 @@ class ReviewEngine:
         run_id = await self._start_check(pr_info)
         try:
             result = await self._review_pr(pr_info)
-        except BaseException:
+        except _ReviewPublicationError as exc:
+            await self._finish_check(pr_info, run_id, "publication_failed", exc.result)
+            raise exc.error from exc.error.__cause__
+        except BaseException as exc:
+            if isinstance(exc, Exception) and not self.dry_run and pr_info.platform == "github":
+                failed_result = ReviewResult(skipped_reason="Review failed")
+                if failed_result.score_block(pr_info.head_sha):
+                    try:
+                        await self.provider.post_review(
+                            pr_info, failed_result, bot_name=self.bot_name
+                        )
+                    except Exception as score_exc:
+                        logger.warning("Failed to publish failed-review score: %s", score_exc)
             await self._finish_check(pr_info, run_id, "failure", None)
             raise
         await self._finish_check(pr_info, run_id, self._check_status_key(result), result)
@@ -951,12 +979,13 @@ class ReviewEngine:
             if self.dry_run or wt is None or placeholder_id is None:
                 return
             try:
-                markdown = wt.to_markdown(
+                markdown = replace(wt, confidence_score=None).to_markdown(
                     bot_name=self.bot_name or "miracodeai",
                     in_progress=True,
                     incremental_since=incremental_since,
                     pr_file_count=pr_file_count,
                 )
+                markdown = strip_score_markers(markdown)
                 await self.provider.update_comment(pr_info, placeholder_id, markdown)
                 _walkthrough_result[0] = wt
             except Exception as exc:
@@ -969,26 +998,23 @@ class ReviewEngine:
         review_round = 1
         is_review_rest = getattr(self, "_review_only_paths", None) is not None
         resolved_thread_dicts: list[dict] = []
-        # Threads from earlier rounds nobody has resolved. The walkthrough is
-        # the verdict on the whole PR, so they count in its score, its key
-        # issues and its footer alongside what this round finds. Outdated
-        # threads (the code they point at has since changed) are left out, and
-        # so is a review-rest run, which continues round 1: its threads were
-        # filed minutes ago by the same review, not left open from an earlier one.
+        # The score covers the whole PR, including unresolved findings from
+        # prior files when review-rest only reviews the remaining files.
         open_threads: list[BotThreadRecord] = []
         try:
             if self.bot_name and self.provider is not None:
+                # GitHub already knows the authenticated reviewer. Its login
+                # can differ from the configured command name.
+                bot_login = None if pr_info.platform == "github" else self.bot_name
                 all_bot_threads = await self.provider.get_all_bot_threads(
                     pr_info,
-                    self.bot_name,
+                    bot_login,
                 )
                 if all_bot_threads and not is_review_rest:
                     review_round = 2
-                open_threads = (
-                    []
-                    if is_review_rest
-                    else [t for t in all_bot_threads if not t.is_resolved and not t.is_outdated]
-                )
+                open_threads = [
+                    t for t in all_bot_threads if not t.is_resolved and not t.is_outdated
+                ]
                 resolved_thread_dicts = [
                     {
                         "path": t.path,
@@ -1117,7 +1143,7 @@ class ReviewEngine:
                 try:
                     wt = _walkthrough_result[0]
                     if wt is not None:
-                        failure_body = wt.to_markdown(
+                        failure_body = replace(wt, confidence_score=None).to_markdown(
                             bot_name=self.bot_name or "miracodeai",
                             in_progress=False,
                             failure_notice=self._format_failure_notice(exc),
@@ -1134,6 +1160,13 @@ class ReviewEngine:
                             f"{self._format_failure_notice(exc)}\n\n"
                             "</details>\n"
                         )
+                    failure_body = strip_score_markers(failure_body)
+                    if isinstance(exc, Exception):
+                        failure_block = ReviewResult(skipped_reason="Review failed").score_block(
+                            pr_info.head_sha
+                        )
+                        if failure_block:
+                            failure_body += "\n\n" + failure_block
                     await self.provider.update_comment(pr_info, placeholder_id, failure_body)
                 except Exception as comment_exc:
                     logger.warning(
@@ -1248,14 +1281,19 @@ class ReviewEngine:
                         and result.total_chunks
                         and len(result.failed_chunks) >= result.total_chunks
                     )
-                    markdown = result.walkthrough.to_markdown(
+                    score_block = result.score_block(pr_info.head_sha)
+                    walkthrough = result.walkthrough
+                    displayed_threads = [] if is_review_rest else open_threads
+                    if score_block and result.formal_review_score is None:
+                        walkthrough = replace(walkthrough, confidence_score=None)
+                    markdown = walkthrough.to_markdown(
                         bot_name=self.bot_name,
                         review_stats=stats,
-                        existing_issues=len(open_threads),
+                        existing_issues=len(displayed_threads),
                         blast_radius=cross_repo_blast,
                         reviewed_files=result.reviewed_files,
                         total_comments=len(result.comments),
-                        key_issues=_with_open_thread_issues(result.key_issues, open_threads)
+                        key_issues=_with_open_thread_issues(result.key_issues, displayed_threads)
                         or None,
                         skipped_paths=result.skipped_paths or None,
                         total_paths=result.total_paths or None,
@@ -1292,6 +1330,9 @@ class ReviewEngine:
                                 )
                         except Exception:  # noqa: BLE001
                             logger.debug("Graphify walkthrough annotation skipped", exc_info=True)
+                    markdown = strip_score_markers(markdown)
+                    if score_block:
+                        markdown += "\n\n" + score_block
                     comment_id = placeholder_id
                     if comment_id is None:
                         comment_id = await self.provider.find_bot_comment(
@@ -1363,7 +1404,9 @@ class ReviewEngine:
         )
 
         posted_comment_ids: list[int] = []
-        if result.comments:
+        score_publication_error: Exception | None = None
+        has_score = pr_info.platform == "github" and bool(result.score_block(pr_info.head_sha))
+        if result.comments or has_score:
             if self.dry_run:
                 logger.info(
                     "Dry run: would post %d comment(s) on PR %s",
@@ -1371,10 +1414,16 @@ class ReviewEngine:
                     pr_info.url,
                 )
             else:
-                posted_comment_ids = (
-                    await self.provider.post_review(pr_info, result, bot_name=self.bot_name) or []
-                )
-        elif result.failed_chunks:
+                try:
+                    posted_comment_ids = (
+                        await self.provider.post_review(pr_info, result, bot_name=self.bot_name)
+                        or []
+                    )
+                except Exception as exc:
+                    if result.comments:
+                        raise _ReviewPublicationError(result, exc) from exc
+                    score_publication_error = exc
+        if result.failed_chunks and not result.comments:
             logger.warning(
                 "Review incomplete for PR %s: %d of %d chunk(s) failed; "
                 "no code suggestions were produced",
@@ -1382,7 +1431,7 @@ class ReviewEngine:
                 len(result.failed_chunks),
                 result.total_chunks,
             )
-        else:
+        elif not result.comments:
             logger.info("No code suggestions for PR %s", pr_info.url)
 
         result.thread_decisions = thread_decisions
@@ -1502,7 +1551,72 @@ class ReviewEngine:
             except Exception as exc:
                 logger.debug("Failed to record last reviewed SHA: %s", exc)
 
+        if score_publication_error is not None:
+            # Keep the completed review available if only its formal score failed to publish.
+            raise _ReviewPublicationError(
+                result, score_publication_error
+            ) from score_publication_error
+
         return result
+
+    async def generate_walkthrough(
+        self,
+        files: list[FileDiff],
+        *,
+        pr_title: str = "",
+        pr_description: str = "",
+    ) -> WalkthroughResult | None:
+        """Generate walkthrough metadata without running code review passes."""
+        if not self.config.review.walkthrough:
+            return None
+        try:
+            wt_messages = build_walkthrough_prompt(
+                files=files,
+                config=self.config,
+                pr_title=pr_title,
+                pr_description=pr_description,
+            )
+            # Models occasionally submit the tool call without the summary
+            # (Sonnet 5 did so on about one call in six on real PRs), so a
+            # bad submission gets corrective retries that name what was
+            # wrong. The bounded excerpt is what makes a "not generated"
+            # walkthrough diagnosable from the server log alone.
+            attempt = 0
+            while True:
+                wt_raw = await self.llm.walkthrough(wt_messages)
+                try:
+                    wt_parsed = parse_walkthrough_response(wt_raw)
+                    break
+                except ResponseParseError as exc:
+                    attempt += 1
+                    logger.warning(
+                        "Invalid walkthrough response (attempt %d of %d): %s (response=%s)",
+                        attempt,
+                        _WALKTHROUGH_ATTEMPTS,
+                        exc,
+                        _response_excerpt(wt_raw),
+                    )
+                    if attempt >= _WALKTHROUGH_ATTEMPTS:
+                        raise
+                    wt_messages = [
+                        *wt_messages,
+                        {
+                            "role": "user",
+                            "content": (
+                                f"The previous walkthrough response was invalid: {exc}. "
+                                "Call `submit_walkthrough` again with every field filled: "
+                                "a non-empty `summary` (2-4 sentences), `change_groups`, "
+                                "`confidence_score` and `effort`, using the declared JSON "
+                                "schema. Do not include tool-call XML in any field."
+                            ),
+                        },
+                    ]
+            if not self.config.review.walkthrough_sequence_diagram:
+                wt_parsed.sequence_diagram = None
+            return convert_to_walkthrough_result(wt_parsed)
+        except Exception as exc:
+            logger.warning("Walkthrough generation failed, skipping: %s", exc)
+            return None
 
     async def review_diff(
         self, diff_text: str, *, local_snapshot: GitSnapshot | None = None
@@ -1631,58 +1745,6 @@ class ReviewEngine:
                     exc,
                 )
 
-        async def _generate_walkthrough() -> WalkthroughResult | None:
-            if not self.config.review.walkthrough:
-                return None
-            try:
-                wt_messages = build_walkthrough_prompt(
-                    files=walkthrough_files,
-                    config=self.config,
-                    pr_title=pr_title,
-                    pr_description=pr_description,
-                )
-                # Models occasionally submit the tool call without the summary
-                # (Sonnet 5 did so on about one call in six on real PRs), so a
-                # bad submission gets corrective retries that name what was
-                # wrong. The bounded excerpt is what makes a "not generated"
-                # walkthrough diagnosable from the server log alone.
-                attempt = 0
-                while True:
-                    wt_raw = await self.llm.walkthrough(wt_messages)
-                    try:
-                        wt_parsed = parse_walkthrough_response(wt_raw)
-                        break
-                    except ResponseParseError as exc:
-                        attempt += 1
-                        logger.warning(
-                            "Invalid walkthrough response (attempt %d of %d): %s (response=%s)",
-                            attempt,
-                            _WALKTHROUGH_ATTEMPTS,
-                            exc,
-                            _response_excerpt(wt_raw),
-                        )
-                        if attempt >= _WALKTHROUGH_ATTEMPTS:
-                            raise
-                        wt_messages = [
-                            *wt_messages,
-                            {
-                                "role": "user",
-                                "content": (
-                                    f"The previous walkthrough response was invalid: {exc}. "
-                                    "Call `submit_walkthrough` again with every field filled: "
-                                    "a non-empty `summary` (2-4 sentences), `change_groups`, "
-                                    "`confidence_score` and `effort`, using the declared JSON "
-                                    "schema. Do not include tool-call XML in any field."
-                                ),
-                            },
-                        ]
-                if not self.config.review.walkthrough_sequence_diagram:
-                    wt_parsed.sequence_diagram = None
-                return convert_to_walkthrough_result(wt_parsed)
-            except Exception as exc:
-                logger.warning("Walkthrough generation failed, skipping: %s", exc)
-                return None
-
         async def _build_context() -> str:
             if local_snapshot is not None or not self.config.review.code_context:
                 return ""
@@ -1781,7 +1843,11 @@ class ReviewEngine:
             return ""
 
         # Fire walkthrough early so review_pr can post it before chunk review finishes.
-        walkthrough_task = _asyncio.create_task(_generate_walkthrough())
+        walkthrough_task = _asyncio.create_task(
+            self.generate_walkthrough(
+                walkthrough_files, pr_title=pr_title, pr_description=pr_description
+            )
+        )
 
         # `_walkthrough_notify_task` exposed on self so review_pr can await it
         # before its own final write — otherwise the in-progress update can land

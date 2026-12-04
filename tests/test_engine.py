@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -32,6 +33,7 @@ from mira.models import (
     PRInfo,
     ReviewChunk,
     ReviewComment,
+    ReviewResult,
     Severity,
     UnresolvedThread,
     WalkthroughConfidenceScore,
@@ -172,6 +174,176 @@ class TestReviewEngine:
         # walkthrough + review via tool calling
         mock_llm.walkthrough.assert_called_once()
         mock_llm.review.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_generate_walkthrough_does_not_run_review_passes(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock, sample_diff_text: str
+    ):
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+
+        result = await engine.generate_walkthrough(
+            parse_diff(sample_diff_text).files,
+            pr_title="Test PR",
+            pr_description="Describe the existing changes",
+        )
+
+        assert result is not None
+        assert result.summary == "PR walkthrough summary."
+        mock_llm.walkthrough.assert_awaited_once()
+        mock_llm.review.assert_not_awaited()
+        mock_llm.complete_agentic.assert_not_awaited()
+        mock_llm.complete_with_tools.assert_not_awaited()
+        mock_llm.complete.assert_not_awaited()
+        mock_provider.post_review.assert_not_awaited()
+        mock_provider.post_comment.assert_not_awaited()
+        mock_provider.update_comment.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("walkthrough_ok", [True, False])
+    async def test_zero_finding_review_publishes_pinned_score(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock, walkthrough_ok: bool
+    ):
+        head = "a" * 40
+        walkthrough = json.loads(_WALKTHROUGH_LLM_RESPONSE)
+        walkthrough["confidence_score"] = {"score": 4, "label": "Safe", "reason": "Small change"}
+        mock_llm.walkthrough.return_value = json.dumps(walkthrough)
+        mock_provider.get_all_bot_threads.return_value = []
+        mock_provider.get_pr_info.return_value.head_sha = head
+        mock_llm.review.return_value = '{"comments": [], "summary": "No findings"}'
+        if not walkthrough_ok:
+            mock_llm.walkthrough.side_effect = RuntimeError("model unavailable")
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+
+        result = await engine.review_pr("https://github.com/test/repo/pull/1")
+
+        mock_provider.post_review.assert_awaited_once()
+        assert mock_provider.post_review.await_args.args[0].head_sha == head
+        assert mock_provider.post_review.await_args.args[1] is result
+        assert result.comments == []
+        expected = "5" if walkthrough_ok else "none"
+        assert result.score_block(head).endswith(f"<!-- mira-score sha={head} score={expected} -->")
+        bodies = [call.args[1] for call in mock_provider.post_comment.await_args_list]
+        bodies.extend(call.args[2] for call in mock_provider.update_comment.await_args_list)
+        in_progress = [body for body in bodies if "Code review in progress" in body]
+        assert all("<!-- mira-score " not in body for body in in_progress)
+        assert all("Confidence:" not in body for body in in_progress)
+        if walkthrough_ok:
+            assert any(body.endswith(result.score_block(head)) for body in bodies)
+
+    @pytest.mark.asyncio
+    async def test_score_publication_error_preserves_completed_review(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock, tmp_path, monkeypatch
+    ):
+        from mira.dashboard.db import AppDatabase
+        from mira.index.store import IndexStore
+
+        monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        info = mock_provider.get_pr_info.return_value
+        info.head_sha = "a" * 40
+        mock_provider.start_check_run.return_value = 17
+        error = ProviderError("GitHub unavailable")
+        mock_provider.post_review.side_effect = [error, []]
+        result = ReviewResult(
+            reviewed_files=1,
+            reviewed_paths=["src/utils.py"],
+            total_paths=["src/utils.py"],
+            walkthrough=WalkthroughResult(
+                summary="Existing review",
+                confidence_score=WalkthroughConfidenceScore(4, "Safe", "Small change"),
+            ),
+        )
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+        engine._review_diff_internal = AsyncMock(return_value=result)
+
+        with closing(AppDatabase(str(tmp_path / "app.db"), admin_password="test")) as app_db:
+            monkeypatch.setattr("mira.dashboard.api._app_db", app_db)
+            with pytest.raises(ProviderError) as raised:
+                await engine.review_pr(info.url)
+
+            assert raised.value is error
+            progress = app_db.get_pr_review_progress(info.owner, info.repo, info.number)
+            assert progress is not None
+            assert progress.reviewed_paths == ["src/utils.py"]
+            assert progress.skipped_paths == []
+            assert app_db.get_last_reviewed_sha(info.owner, info.repo, info.number) == info.head_sha
+
+        with closing(IndexStore.open(info.owner, info.repo)) as store:
+            (event,) = store.list_review_events_for_pr(info.number)
+            assert event.files_reviewed == 1
+            assert event.comments_posted == 0
+        mock_provider.post_review.assert_awaited_once_with(info, result, bot_name=engine.bot_name)
+        assert result.formal_review_score == 5
+        mock_provider.finish_check_run.assert_awaited_once()
+        check = mock_provider.finish_check_run.await_args
+        assert check.args == (info, 17, "failure")
+        assert check.kwargs["title"] == "Code Review Publication Failed"
+
+    @pytest.mark.asyncio
+    async def test_inline_publication_error_preserves_the_completed_score(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock, sample_diff_text: str
+    ):
+        info = mock_provider.get_pr_info.return_value
+        info.head_sha = "a" * 40
+        mock_provider.start_check_run.return_value = 17
+        cause = ConnectionError("GitHub disconnected")
+        error = ProviderError("GitHub unavailable")
+        error.__cause__ = cause
+        mock_provider.post_review.side_effect = [error, []]
+        file = parse_diff(sample_diff_text).files[0]
+        finding = ReviewComment(
+            path=file.path,
+            line=file.hunks[0].target_start,
+            end_line=None,
+            severity=Severity.WARNING,
+            category="bug",
+            title="Test finding",
+            body="Describe the finding.",
+            confidence=0.9,
+        )
+        result = ReviewResult(
+            comments=[finding],
+            reviewed_files=1,
+            reviewed_paths=[file.path],
+            total_paths=[file.path],
+            walkthrough=WalkthroughResult(
+                summary="Review completed",
+                confidence_score=WalkthroughConfidenceScore(4, "Safe", "Small change"),
+            ),
+        )
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+        engine._review_diff_internal = AsyncMock(return_value=result)
+
+        with pytest.raises(ProviderError) as raised:
+            await engine.review_pr(info.url)
+
+        assert raised.value is error
+        assert raised.value.__cause__ is cause
+        mock_provider.post_review.assert_awaited_once_with(info, result, bot_name=engine.bot_name)
+        assert result.comments == [finding]
+        assert result.formal_review_score == 4
+        assert mock_provider.post_comment.await_args.args[1].endswith(
+            result.score_block(info.head_sha)
+        )
+        mock_provider.finish_check_run.assert_awaited_once()
+        check = mock_provider.finish_check_run.await_args
+        assert check.args == (info, 17, "failure")
+        assert check.kwargs["title"] == "Code Review Publication Failed"
+
+    @pytest.mark.asyncio
+    async def test_cancelled_review_does_not_publish_a_failed_score(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock
+    ):
+        import asyncio
+
+        mock_provider.get_pr_info.return_value.head_sha = "a" * 40
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+        engine._review_pr = AsyncMock(side_effect=asyncio.CancelledError())
+
+        with pytest.raises(asyncio.CancelledError):
+            await engine.review_pr("https://github.com/test/repo/pull/1")
+
+        mock_provider.post_review.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_review_pr(self, mock_llm: LLMProvider, mock_provider: AsyncMock):
@@ -1120,6 +1292,7 @@ class TestReviewEngine:
             number=1,
             owner="test",
             repo="repo",
+            head_sha="a" * 40,
         )
         mock_provider.get_pr_info.return_value = pr_info
         mock_provider.get_pr_diff.return_value = sample_diff_text
@@ -1142,6 +1315,13 @@ class TestReviewEngine:
         assert WALKTHROUGH_MARKER in body
         assert "Code review" in body
         assert "ValueError" in body
+
+        assert body.endswith("<!-- mira-score sha=" + "a" * 40 + " score=none -->")
+        assert "Confidence: n/a" in body
+        mock_provider.post_review.assert_awaited_once()
+        failed_result = mock_provider.post_review.await_args.args[1]
+        assert failed_result.formal_review_score is None
+        assert failed_result.comments == []
 
     @pytest.mark.asyncio
     async def test_review_failure_re_renders_walkthrough_without_in_progress(
@@ -3498,30 +3678,83 @@ class TestIncrementalWalkthroughScope:
         assert details.startswith("25 files in PR · 5 reviewed in this push · 1 new comment")
 
     @pytest.mark.asyncio
-    async def test_review_rest_does_not_rescore_on_its_own_rounds_threads(self, monkeypatch):
-        """review-rest continues round 1, so the threads already on the PR are
-        this review's own, not findings left open from an earlier one."""
-        from mira.models import BotThreadRecord
+    @pytest.mark.parametrize(
+        ("resolved", "outdated", "score"),
+        [(False, False, 2), (True, False, 5), (False, True, 5)],
+        ids=["open-blocker", "resolved-blocker", "outdated-blocker"],
+    )
+    async def test_review_rest_preserves_open_blockers_in_the_formal_score(
+        self, monkeypatch, tmp_path, mock_llm, resolved, outdated, score
+    ):
+        from mira.providers.github import GitHubProvider
 
-        open_thread = BotThreadRecord(
-            thread_id="t", path="b.py", line=1, body=self._OPEN_THREAD_BODY, is_resolved=False
+        monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        app_db = MagicMock()
+        app_db.get_repo.return_value = None
+        app_db.get_pr_review_progress.return_value = None
+        app_db.get_last_reviewed_sha.return_value = "a" * 40
+        monkeypatch.setattr("mira.dashboard.api._app_db", app_db)
+
+        github = GitHubProvider(token="test")
+        github._graphql_request = AsyncMock(
+            return_value={
+                "viewer": {"login": "mira-pm[bot]"},
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [
+                                {
+                                    "id": "t",
+                                    "isResolved": resolved,
+                                    "isOutdated": outdated,
+                                    "comments": {
+                                        "nodes": [
+                                            {
+                                                "path": "a.py",
+                                                "line": 1,
+                                                "body": "**Correctness**  \n🛑 Blocker\n\n**Earlier issue**",
+                                                "author": {"login": "mira-pm"},
+                                            }
+                                        ]
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                },
+            }
         )
-        provider = self._provider([open_thread])
-        captured: dict = {}
-        engine = self._engine(provider, monkeypatch, "134545e90f1c", captured)
+        provider = self._provider([])
+        provider.get_all_bot_threads.side_effect = github.get_all_bot_threads
+        provider.post_review = AsyncMock(return_value=[])
+        pr_info = provider.get_pr_info.return_value
+        pr_info.head_sha = "b" * 40
+        mock_llm.review.return_value = '{"comments": [], "summary": "No new findings"}'
+        walkthrough = json.loads(_WALKTHROUGH_LLM_RESPONSE)
+        walkthrough["confidence_score"] = {"score": 5, "label": "Safe", "reason": "Clean"}
+        mock_llm.walkthrough.return_value = json.dumps(walkthrough)
+
+        config = MiraConfig()
+        config.review.overlap.enabled = False
+        config.review.agentic_tools = False
+        config.review.code_context = False
+        engine = ReviewEngine(config=config, llm=mock_llm, provider=provider, bot_name="mira")
         engine._review_only_paths = {"b.py"}
 
-        result = await engine.review_pr("https://github.com/o/r/pull/1")
+        result = await engine.review_pr(pr_info.url)
 
-        assert captured["walkthrough_diff_text"] is None
-        assert result.walkthrough.confidence_score.score == 5
-        assert result.walkthrough.confidence_score.label == "No issues to flag"
-        posted = [
-            c.args[1] for c in provider.post_comment.call_args_list if "reviewed" in c.args[1]
-        ]
-        assert len(posted) == 1
-        assert "Still open" not in posted[0]
-        assert "unresolved" not in posted[0]
+        assert result.reviewed_paths == ["b.py"]
+        assert result.comments == []
+        assert result.formal_review_score == score
+        provider.get_all_bot_threads.assert_awaited_once_with(pr_info, None)
+        provider.get_compare_diff.assert_not_awaited()
+        provider.post_review.assert_awaited_once_with(pr_info, result, bot_name="mira")
+        posted = provider.post_comment.await_args.args[1]
+        assert posted.endswith(result.score_block(pr_info.head_sha))
+        assert "Still open from an earlier review:" not in posted
+        assert "unresolved thread" not in posted
 
     @pytest.mark.asyncio
     async def test_outdated_open_thread_is_ignored(self, monkeypatch):
