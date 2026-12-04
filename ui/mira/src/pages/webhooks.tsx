@@ -25,6 +25,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useI18n } from "@/i18n"
 import { api } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { useAsync } from "@/lib/hooks"
@@ -47,6 +48,7 @@ const FORMAT_LABEL: Record<string, string> = {
 }
 
 export function WebhooksPage() {
+  const { t } = useI18n()
   const { user } = useAuth()
   const navigate = useNavigate()
   const [refreshKey, setRefreshKey] = useState(0)
@@ -58,13 +60,13 @@ export function WebhooksPage() {
   if (!user?.is_admin) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
-        Admin access required.
+        {t("Admin access required.")}
       </div>
     )
   }
 
   const labelFor = (value: string) =>
-    events.find((e) => e.value === value)?.label ?? value
+    t(events.find((e) => e.value === value)?.label ?? value)
 
   const remove = async (id: string) => {
     setDeleteError(null)
@@ -72,9 +74,7 @@ export function WebhooksPage() {
       await api.deleteWebhook(id)
       setRefreshKey((k) => k + 1)
     } catch (e) {
-      setDeleteError(
-        `Failed to delete webhook: ${e instanceof Error ? e.message : String(e)}`
-      )
+      setDeleteError(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -82,23 +82,21 @@ export function WebhooksPage() {
     <div className="space-y-6 p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Webhooks</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("Webhooks")}</h1>
           <p className="text-sm text-muted-foreground">
-            Send a webhook to any HTTPS endpoint when Mira reviews a PR or
-            finishes indexing. Slack, Teams, and Discord (…/slack) URLs are
-            auto-formatted.
+            {t("Send a webhook to any HTTPS endpoint when Mira reviews a PR or finishes indexing. Slack, Teams, and Discord (…/slack) URLs are auto-formatted.")}
           </p>
         </div>
         {webhooks.length > 0 && (
           <Button size="sm" onClick={() => navigate("/settings/webhooks/new")}>
-            <Plus className="mr-1 h-4 w-4" /> Add webhook
+            <Plus className="mr-1 h-4 w-4" /> {t("Add webhook")}
           </Button>
         )}
       </div>
 
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+          <Loader2 className="h-4 w-4 animate-spin" /> {t("Loading…")}
         </div>
       ) : webhooks.length === 0 ? (
         <Card>
@@ -107,17 +105,16 @@ export function WebhooksPage() {
               <WebhookIcon className="size-6 text-muted-foreground" />
             </div>
             <div className="space-y-1">
-              <p className="text-sm font-medium">No webhooks yet</p>
+              <p className="text-sm font-medium">{t("No webhooks yet")}</p>
               <p className="max-w-sm text-sm text-muted-foreground">
-                Add a webhook to get notified at any endpoint when Mira reviews
-                or indexes.
+                {t("Add a webhook to get notified at any endpoint when Mira reviews or indexes.")}
               </p>
             </div>
             <Button
               size="sm"
               onClick={() => navigate("/settings/webhooks/new")}
             >
-              <Plus className="mr-1 h-4 w-4" /> Add webhook
+              <Plus className="mr-1 h-4 w-4" /> {t("Add webhook")}
             </Button>
           </CardContent>
         </Card>
@@ -126,10 +123,10 @@ export function WebhooksPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Destination</TableHead>
-                <TableHead>Events</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead>{t("Name")}</TableHead>
+                <TableHead>{t("Destination")}</TableHead>
+                <TableHead>{t("Events")}</TableHead>
+                <TableHead className="text-right">{t("Actions")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -140,12 +137,12 @@ export function WebhooksPage() {
                   onClick={() => navigate(`/settings/webhooks/${w.id}`)}
                 >
                   <TableCell className="font-medium">
-                    {w.name || "Untitled"}
+                    {w.name || t("Untitled")}
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
                       <Badge variant="secondary">
-                        {FORMAT_LABEL[w.format] ?? "Webhook"}
+                        {t(FORMAT_LABEL[w.format] ?? "Webhook")}
                       </Badge>
                       <span className="font-mono text-xs text-muted-foreground">
                         {w.url_masked}
@@ -162,7 +159,7 @@ export function WebhooksPage() {
                         ))
                       ) : (
                         <span className="text-xs text-muted-foreground">
-                          None
+                          {t("None")}
                         </span>
                       )}
                     </div>
@@ -177,6 +174,7 @@ export function WebhooksPage() {
                           <Button
                             variant="ghost"
                             size="icon-sm"
+                            aria-label={t("Edit webhook")}
                             onClick={() =>
                               navigate(`/settings/webhooks/${w.id}`)
                             }
@@ -184,15 +182,16 @@ export function WebhooksPage() {
                             <Pencil className="h-3.5 w-3.5" />
                           </Button>
                         </TooltipTrigger>
-                        <TooltipContent>Edit</TooltipContent>
+                        <TooltipContent>{t("Edit")}</TooltipContent>
                       </Tooltip>
                       <ConfirmButton
                         variant="ghost"
                         size="icon-sm"
-                        tooltip="Delete"
-                        dialogTitle="Delete webhook?"
-                        dialogDescription={`"${w.name || "Untitled"}" will stop receiving events. This can't be undone.`}
-                        confirmLabel="Delete"
+                        aria-label={t("Delete webhook")}
+                        tooltip={t("Delete")}
+                        dialogTitle={t("Delete webhook?")}
+                        dialogDescription={t('"{name}" will stop receiving events. This can\'t be undone.', { name: w.name || t("Untitled") })}
+                        confirmLabel={t("Delete")}
                         destructive
                         onConfirm={() => remove(w.id)}
                       >
@@ -208,7 +207,7 @@ export function WebhooksPage() {
       )}
 
       {deleteError && (
-        <p className="text-sm break-words text-destructive">{deleteError}</p>
+        <p className="text-sm break-words text-destructive">{t("Failed to delete webhook: {error}", { error: deleteError })}</p>
       )}
     </div>
   )

@@ -19,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { useI18n } from "@/i18n"
 import { api, type OrgVulnerabilityModel } from "@/lib/api"
 import { useAsync, useDocumentTitle } from "@/lib/hooks"
 
@@ -117,7 +118,8 @@ function groupVulns(vulns: OrgVulnerabilityModel[]): VulnGroup[] {
 }
 
 export function VulnerabilitiesPage() {
-  useDocumentTitle("Vulnerabilities")
+  const { t, plural, locale } = useI18n()
+  useDocumentTitle(t("Vulnerabilities"))
   const { data: vulns, loading } = useAsync<OrgVulnerabilityModel[]>(
     () => api.listOrgVulnerabilities().catch(() => []),
     [],
@@ -144,10 +146,9 @@ export function VulnerabilitiesPage() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Vulnerabilities</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Vulnerabilities")}</h1>
         <p className="text-sm text-muted-foreground">
-          Open advisories across every indexed repo. Sourced from OSV.dev and
-          refreshed hourly.
+          {t("Open advisories across every indexed repo. Sourced from OSV.dev and refreshed hourly.")}
         </p>
       </div>
 
@@ -159,7 +160,7 @@ export function VulnerabilitiesPage() {
                 {loading ? (
                   <Skeleton className="h-5 w-40" />
                 ) : (
-                  `${total} open ${total === 1 ? "advisory" : "advisories"}`
+                  plural("{count} open advisory", "{count} open advisories", total)
                 )}
               </CardTitle>
               {total > 0 && (
@@ -169,9 +170,9 @@ export function VulnerabilitiesPage() {
                       counts[sev] ? (
                         <span key={sev}>
                           <span className={`font-semibold ${SEVERITY_STYLES[sev].split(" ")[1]}`}>
-                            {counts[sev]}
+                            {counts[sev].toLocaleString(locale)}
                           </span>{" "}
-                          {SEVERITY_LABELS[sev]}
+                          {t(SEVERITY_LABELS[sev])}
                         </span>
                       ) : null,
                   )}
@@ -195,10 +196,9 @@ export function VulnerabilitiesPage() {
           ) : total === 0 ? (
             <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
               <ShieldAlert className="h-8 w-8 text-muted-foreground" />
-              <p className="text-sm font-medium">No known vulnerabilities</p>
+              <p className="text-sm font-medium">{t("No known vulnerabilities")}</p>
               <p className="text-sm text-muted-foreground">
-                Every indexed package is clean. The OSV poller will refresh this
-                hourly.
+                {t("Every indexed package is clean. The OSV poller will refresh this hourly.")}
               </p>
             </div>
           ) : (
@@ -206,12 +206,12 @@ export function VulnerabilitiesPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[40px] pl-6"></TableHead>
-                  <TableHead className="w-[100px]">Severity</TableHead>
-                  <TableHead>Package</TableHead>
-                  <TableHead className="w-[120px]">Version</TableHead>
-                  <TableHead>Advisories</TableHead>
-                  <TableHead className="hidden md:table-cell">Upgrade to</TableHead>
-                  <TableHead className="pr-6">Repo</TableHead>
+                  <TableHead className="w-[100px]">{t("Severity")}</TableHead>
+                  <TableHead>{t("Package")}</TableHead>
+                  <TableHead className="w-[120px]">{t("Version")}</TableHead>
+                  <TableHead>{t("Advisories")}</TableHead>
+                  <TableHead className="hidden md:table-cell">{t("Upgrade to")}</TableHead>
+                  <TableHead className="pr-6">{t("Repo")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -234,7 +234,7 @@ export function VulnerabilitiesPage() {
                             variant="outline"
                             className={`text-[10px] ${SEVERITY_STYLES[g.topSeverity] ?? ""}`}
                           >
-                            {SEVERITY_LABELS[g.topSeverity] ?? g.topSeverity}
+                            {t(SEVERITY_LABELS[g.topSeverity] ?? g.topSeverity)}
                           </Badge>
                         </TableCell>
                         <TableCell className="font-mono text-sm">
@@ -244,7 +244,7 @@ export function VulnerabilitiesPage() {
                           {g.package_version || "—"}
                         </TableCell>
                         <TableCell className="text-sm">
-                          {advisoryCount} {advisoryCount === 1 ? "advisory" : "advisories"}
+                          {plural("{count} advisory", "{count} advisories", advisoryCount)}
                         </TableCell>
                         <TableCell className="hidden font-mono text-xs md:table-cell">
                           {g.maxFixedIn || "—"}
@@ -271,7 +271,7 @@ export function VulnerabilitiesPage() {
                                 variant="outline"
                                 className={`text-[10px] ${SEVERITY_STYLES[v.severity] ?? ""}`}
                               >
-                                {SEVERITY_LABELS[v.severity] ?? v.severity}
+                                {t(SEVERITY_LABELS[v.severity] ?? v.severity)}
                               </Badge>
                             </TableCell>
                             <TableCell colSpan={2}>
@@ -283,7 +283,7 @@ export function VulnerabilitiesPage() {
                                   onClick={(e) => e.stopPropagation()}
                                   className="inline-flex items-center gap-1 font-mono text-xs hover:underline"
                                 >
-                                  {v.cve_id || "advisory"}
+                                  {v.cve_id || t("advisory")}
                                   <ExternalLink className="h-3 w-3" />
                                 </a>
                               ) : (

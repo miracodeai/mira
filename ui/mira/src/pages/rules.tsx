@@ -1,3 +1,4 @@
+import { t, useI18n } from "@/i18n"
 import { BookOpen, Globe, Pencil, Plus, Power, Trash2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -36,7 +37,8 @@ interface EditingRule {
 // ── Page ──
 
 export function RulesPage() {
-  useDocumentTitle("Rules")
+  useI18n()
+  useDocumentTitle(t("Rules"))
   // Rules feed the review prompt, so only admins may change them; everyone
   // else gets a read-only view (the API rejects their writes with 403).
   const { user } = useAuth()
@@ -70,7 +72,7 @@ export function RulesPage() {
       }
       setEditingGlobal(null)
     } catch (e) {
-      toast.error("Couldn't save rule", {
+      toast.error(t("Couldn't save rule"), {
         description: e instanceof Error ? e.message : String(e),
       })
     }
@@ -121,7 +123,7 @@ export function RulesPage() {
     if (!editingRepo || !editingRepo.title.trim() || !selectedRepo) return
     const repoKey = splitRepoKey(selectedRepo)
     if (!repoKey) {
-      toast.error("Invalid repository key")
+      toast.error(t("Invalid repository key"))
       return
     }
     const [owner, repo] = repoKey
@@ -148,7 +150,7 @@ export function RulesPage() {
       }
       setEditingRepo(null)
     } catch (e) {
-      toast.error("Couldn't save rule", {
+      toast.error(t("Couldn't save rule"), {
         description: e instanceof Error ? e.message : String(e),
       })
     }
@@ -158,7 +160,7 @@ export function RulesPage() {
     if (!selectedRepo) return
     const repoKey = splitRepoKey(selectedRepo)
     if (!repoKey) {
-      toast.error("Invalid repository key")
+      toast.error(t("Invalid repository key"))
       return
     }
     const [owner, repo] = repoKey
@@ -169,11 +171,10 @@ export function RulesPage() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Custom Rules</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Custom Rules")}</h1>
         <p className="text-sm text-muted-foreground">
-          Define review rules that Mira follows when reviewing code. Global
-          rules apply to all repos. Per-repo rules apply to a single repo.
-          {!canEdit && " Only admins can change them."}
+          {t("Define review rules that Mira follows when reviewing code. Global rules apply to all repos. Per-repo rules apply to a single repo.")}
+          {!canEdit && <> {t("Only admins can change them.")}</>}
         </p>
       </div>
 
@@ -182,9 +183,9 @@ export function RulesPage() {
         <CardHeader>
           <div className="flex items-center justify-between">
             <div>
-              <CardTitle>Global Rules</CardTitle>
+              <CardTitle>{t("Global Rules")}</CardTitle>
               <CardDescription>
-                Apply to all repositories in your organization
+                {t("Apply to all repositories in your organization")}
               </CardDescription>
             </div>
             {canEdit && (
@@ -192,7 +193,7 @@ export function RulesPage() {
                 size="sm"
                 onClick={() => setEditingGlobal({ title: "", content: "" })}
               >
-                <Plus className="mr-1 h-3 w-3" /> Add
+                <Plus className="mr-1 h-3 w-3" /> {t("Add")}
               </Button>
             )}
           </div>
@@ -228,7 +229,7 @@ export function RulesPage() {
                 </div>
             ) : !editingGlobal ? (
               <p className="text-sm text-muted-foreground">
-                No global rules yet. Add one to enforce standards across all repos.
+                {t("No global rules yet. Add one to enforce standards across all repos.")}
               </p>
             ) : null}
           </>
@@ -240,9 +241,9 @@ export function RulesPage() {
         <CardHeader>
           <div className="flex items-center justify-between">
             <div>
-              <CardTitle>Per-Repo Rules</CardTitle>
+              <CardTitle>{t("Per-Repo Rules")}</CardTitle>
               <CardDescription>
-                Rules scoped to a specific repository
+                {t("Rules scoped to a specific repository")}
               </CardDescription>
             </div>
             {canEdit && (
@@ -251,7 +252,7 @@ export function RulesPage() {
                 disabled={!selectedRepo}
                 onClick={() => setEditingRepo({ title: "", content: "" })}
               >
-                <Plus className="mr-1 h-3 w-3" /> Add
+                <Plus className="mr-1 h-3 w-3" /> {t("Add")}
               </Button>
             )}
           </div>
@@ -260,7 +261,7 @@ export function RulesPage() {
           <div className="mb-4">
             <Select value={selectedRepo} onValueChange={setSelectedRepo}>
               <SelectTrigger className="w-72">
-                <SelectValue placeholder="Select a repository..." />
+                <SelectValue placeholder={t("Select a repository...")} />
               </SelectTrigger>
               <SelectContent>
                 {(repos ?? []).map((r: RepoListItem) => (
@@ -299,11 +300,11 @@ export function RulesPage() {
             </div>
           ) : selectedRepo && !editingRepo ? (
             <p className="text-sm text-muted-foreground">
-              No rules for this repo yet.
+              {t("No rules for this repo yet.")}
             </p>
           ) : !selectedRepo ? (
             <p className="text-sm text-muted-foreground">
-              Select a repository to manage its rules.
+              {t("Select a repository to manage its rules.")}
             </p>
           ) : null}
         </CardContent>
@@ -326,22 +327,22 @@ function RuleForm({
   return (
     <div className="mb-6 space-y-3 rounded-lg border p-4">
       <Input
-        placeholder="Rule title (e.g. No raw SQL queries)"
+        placeholder={t("Rule title (e.g. No raw SQL queries)")}
         value={editing.title}
         onChange={(e) => setEditing({ ...editing, title: e.target.value })}
       />
       <Textarea
         className="min-h-[120px] font-mono text-sm"
-        placeholder="Rule description — tell Mira what to look for or avoid..."
+        placeholder={t("Rule description — tell Mira what to look for or avoid...")}
         value={editing.content}
         onChange={(e) => setEditing({ ...editing, content: e.target.value })}
       />
       <div className="flex gap-2">
         <Button size="sm" onClick={onSave} disabled={!editing.title.trim()}>
-          Save
+          {t("Save")}
         </Button>
         <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-          Cancel
+          {t("Cancel")}
         </Button>
       </div>
     </div>
@@ -385,7 +386,7 @@ function RuleItem({
               variant="ghost"
               className="h-8 w-8"
               onClick={onToggle}
-              title={rule.enabled ? "Disable" : "Enable"}
+              title={rule.enabled ? t("Disable") : t("Enable")}
             >
               <Power className={`h-3 w-3 ${rule.enabled ? "text-green-500" : "text-muted-foreground"}`} />
             </Button>

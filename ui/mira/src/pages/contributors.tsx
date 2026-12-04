@@ -18,6 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { type Column, useDataTable } from "@/components/ui/use-data-table"
 import { useAuth } from "@/lib/auth-context"
+import { useI18n } from "@/i18n"
 import { api, type ReviewerStat } from "@/lib/api"
 import { useAsync } from "@/lib/hooks"
 
@@ -37,28 +38,29 @@ function HeaderTip({ label, tip }: { label: string; tip: string }) {
   )
 }
 
-function fmtDuration(secs: number | null): string {
+function fmtDuration(secs: number | null, t: ReturnType<typeof useI18n>["t"]): string {
   if (secs == null) return "—"
-  if (secs < 60) return "<1m"
+  if (secs < 60) return t("<1m")
   const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins}m`
+  if (mins < 60) return t("{n}m", { n: mins })
   const hours = Math.floor(mins / 60)
   if (hours < 24) {
     const m = mins % 60
-    return m ? `${hours}h ${m}m` : `${hours}h`
+    return m ? t("{h}h {m}m", { h: hours, m }) : t("{n}h", { n: hours })
   }
   const days = Math.floor(hours / 24)
   const h = hours % 24
-  return h ? `${days}d ${h}h` : `${days}d`
+  return h ? t("{d}d {h}h", { d: days, h }) : t("{n}d", { n: days })
 }
 
 /** Lower duration = better, so a decrease is green. */
 function DurationTrend({ current, previous }: { current: number | null; previous: number | null }) {
+  const { t } = useI18n()
   if (current == null || previous == null || previous === 0) {
-    return <span className="text-muted-foreground">no prior data</span>
+    return <span className="text-muted-foreground">{t("no prior data")}</span>
   }
   const delta = current - previous
-  if (delta === 0) return <span className="text-muted-foreground">no change vs prev 7d</span>
+  if (delta === 0) return <span className="text-muted-foreground">{t("no change vs prev 7d")}</span>
   const faster = delta < 0
   const pct = Math.round((Math.abs(delta) / previous) * 100)
   const Icon = faster ? ArrowDown : ArrowUp
@@ -72,7 +74,7 @@ function DurationTrend({ current, previous }: { current: number | null; previous
         <Icon className="h-3.5 w-3.5" />
         {pct}%
       </span>
-      <span className="text-muted-foreground">vs prev 7d</span>
+      <span className="text-muted-foreground">{t("vs prev 7d")}</span>
     </span>
   )
 }
@@ -98,7 +100,7 @@ function StatCard({
           {tip && (
             <Tooltip>
               <TooltipTrigger asChild>
-                <button type="button" className="text-muted-foreground hover:text-foreground">
+                <button type="button" aria-label={label} className="text-muted-foreground hover:text-foreground">
                   <Info className="h-3.5 w-3.5" />
                 </button>
               </TooltipTrigger>
@@ -132,6 +134,7 @@ function ReviewerCell({ login, avatar }: { login: string; avatar: string }) {
 // ── Reviewer responsiveness (the bottleneck) ──
 
 function ReviewersCard() {
+  const { t, plural, locale } = useI18n()
   const navigate = useNavigate()
   const [search, setSearch] = useState("")
   const { data, loading, error } = useAsync(() => api.getReviewers(30), [])
@@ -143,25 +146,25 @@ function ReviewersCard() {
   const columns: Column<ReviewerStat>[] = [
     {
       key: "reviewer",
-      header: "Reviewer",
+      header: t("Reviewer"),
       sortable: true,
       sortValue: (r) => r.reviewer.toLowerCase(),
       cell: (r) => <ReviewerCell login={r.reviewer} avatar={r.avatar_url} />,
     },
     {
       key: "pending",
-      header: "Pending reviews",
+      header: t("Pending reviews"),
       align: "right",
       sortable: true,
       sortValue: (r) => r.pending,
       cell: (r) => (
         <div className="flex items-center justify-end gap-2">
-          <span className="tabular-nums">{r.pending}</span>
+          <span className="tabular-nums">{r.pending.toLocaleString(locale)}</span>
           <BarGauge
             value={r.pending}
             max={maxPending}
             tone="heat"
-            label={`${r.pending} PRs awaiting their review`}
+            label={plural("{count} PR awaiting their review", "{count} PRs awaiting their review", r.pending)}
           />
         </div>
       ),
@@ -170,8 +173,8 @@ function ReviewersCard() {
       key: "median_response_secs",
       header: (
         <HeaderTip
-          label="Median response"
-          tip="Approximate for backfilled PRs (request time estimated from PR creation); it sharpens as live review events come in."
+          label={t("Median response")}
+          tip={t("Approximate for backfilled PRs (request time estimated from PR creation); it sharpens as live review events come in.")}
         />
       ),
       align: "right",
@@ -179,20 +182,20 @@ function ReviewersCard() {
       sortValue: (r) => r.median_response_secs,
       cell: (r) => (
         <span className="tabular-nums">
-          {r.median_response_secs == null ? "—" : `~${fmtDuration(r.median_response_secs)}`}
+          {r.median_response_secs == null ? "—" : `~${fmtDuration(r.median_response_secs, t)}`}
         </span>
       ),
     },
     {
       key: "reviews",
-      header: "Reviews (30d)",
+      header: t("Reviews (30d)"),
       align: "right",
       sortable: true,
       sortValue: (r) => r.reviews,
       cell: (r) => (
         <div className="flex items-center justify-end gap-2">
-          <span className="tabular-nums">{r.reviews}</span>
-          <BarGauge value={r.reviews} max={maxReviews} label={`${r.reviews} reviews in 30d`} />
+          <span className="tabular-nums">{r.reviews.toLocaleString(locale)}</span>
+          <BarGauge value={r.reviews} max={maxReviews} label={plural("{count} review in 30d", "{count} reviews in 30d", r.reviews)} />
         </div>
       ),
     },
@@ -200,8 +203,8 @@ function ReviewersCard() {
       key: "rubber_stamp_rate",
       header: (
         <HeaderTip
-          label="Rubber-stamps"
-          tip="Approvals with no substantive review: an empty or “LGTM” body and no real inline comments."
+          label={t("Rubber-stamps")}
+          tip={t("Approvals with no substantive review: an empty or “LGTM” body and no real inline comments.")}
         />
       ),
       align: "right",
@@ -215,7 +218,7 @@ function ReviewersCard() {
               value={r.rubber_stamp_rate}
               max={100}
               tone="heat"
-              label={`${r.rubber_stamps} of ${r.approvals} approvals were rubber-stamps (${Math.round(r.rubber_stamp_rate)}%)`}
+              label={t("{stamps} of {total} approvals were rubber-stamps ({pct}%)", { stamps: r.rubber_stamps, total: r.approvals, pct: Math.round(r.rubber_stamp_rate) })}
             />
           </div>
         ) : (
@@ -234,16 +237,16 @@ function ReviewersCard() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Reviewer responsiveness</CardTitle>
+        <CardTitle>{t("Reviewer responsiveness")}</CardTitle>
         <CardDescription>
-          Each reviewer&apos;s current queue and how quickly they respond once asked
+          {t("Each reviewer's current queue and how quickly they respond once asked")}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="relative max-w-sm">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Search reviewers..."
+            placeholder={t("Search reviewers...")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="pl-9"
@@ -258,7 +261,7 @@ function ReviewersCard() {
               rowKey={(r) => r.reviewer}
               loading={loading}
               onRowClick={(r) => navigate(`/contributors/${encodeURIComponent(r.reviewer)}`)}
-              emptyMessage="No review activity yet."
+              emptyMessage={t("No review activity yet.")}
             />
             <DataTablePagination table={table} />
           </>
@@ -271,9 +274,10 @@ function ReviewersCard() {
 // ── Page ──
 
 export function ContributorsPage() {
+  const { t } = useI18n()
   const { user } = useAuth()
   const [refreshing, setRefreshing] = useState(false)
-  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [refreshError, setRefreshError] = useState<Error | null>(null)
 
   const { data: summary, loading: summaryLoading } = useAsync(
     () => api.getReviewSummary(7, 3).catch(() => null),
@@ -286,7 +290,7 @@ export function ContributorsPage() {
     try {
       await api.refreshContributors()
     } catch (err) {
-      setRefreshError(err instanceof Error ? err.message : "Refresh failed")
+      setRefreshError(err instanceof Error ? err : new Error())
     } finally {
       setRefreshing(false)
     }
@@ -299,54 +303,54 @@ export function ContributorsPage() {
     <div className="space-y-6 p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Reviewers</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("Reviewers")}</h1>
           <p className="text-sm text-muted-foreground">
-            Who&apos;s reviewing, how responsive they are, and where approvals get rubber-stamped
+            {t("Who's reviewing, how responsive they are, and where approvals get rubber-stamped")}
           </p>
         </div>
         {user?.is_admin && (
           <Button variant="outline" size="sm" onClick={onRefresh} disabled={refreshing}>
             <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-            Refresh from GitHub
+            {t("Refresh from GitHub")}
           </Button>
         )}
       </div>
 
-      {refreshError && <p className="text-sm text-destructive">{refreshError}</p>}
+      {refreshError && <p className="text-sm text-destructive">{refreshError.message || t("Refresh failed")}</p>}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <StatCard
-          label="Open PRs"
+          label={t("Open PRs")}
           value={summary?.open_prs ?? 0}
-          footer={`${summary?.awaiting_review ?? 0} awaiting first review`}
+          footer={t("{n} awaiting first review", { n: summary?.awaiting_review ?? 0 })}
           loading={summaryLoading}
         />
         <StatCard
-          label="Stale PRs"
+          label={t("Stale PRs")}
           value={summary?.stale_prs ?? 0}
-          footer="idle more than 3 days"
+          footer={t("idle more than 3 days")}
           loading={summaryLoading}
         />
         <StatCard
-          label="Approved & merged"
+          label={t("Approved & merged")}
           value={summary?.approved_merged ?? 0}
-          footer={`of ${summary?.merged ?? 0} merged this week`}
+          footer={t("of {n} merged this week", { n: summary?.merged ?? 0 })}
           loading={summaryLoading}
         />
         <StatCard
-          label="Rubber-stamps"
-          tip="Approvals with no substantive review: an empty or “LGTM” body and no real inline comments."
+          label={t("Rubber-stamps")}
+          tip={t("Approvals with no substantive review: an empty or “LGTM” body and no real inline comments.")}
           value={summary?.rubber_stamps ?? 0}
           footer={
             summary && summary.approvals > 0
-              ? `${Math.round((summary.rubber_stamps / summary.approvals) * 100)}% of ${summary.approvals} approvals`
-              : "approvals with no real review"
+              ? t("{pct}% of {total} approvals", { pct: Math.round((summary.rubber_stamps / summary.approvals) * 100), total: summary.approvals })
+              : t("approvals with no real review")
           }
           loading={summaryLoading}
         />
         <StatCard
-          label="Median time to first review"
-          value={fmtDuration(cur?.time_to_first_review_secs ?? null)}
+          label={t("Median time to first review")}
+          value={fmtDuration(cur?.time_to_first_review_secs ?? null, t)}
           footer={
             <DurationTrend
               current={cur?.time_to_first_review_secs ?? null}
@@ -356,8 +360,8 @@ export function ContributorsPage() {
           loading={summaryLoading}
         />
         <StatCard
-          label="Median time to merge"
-          value={fmtDuration(cur?.time_to_merge_secs ?? null)}
+          label={t("Median time to merge")}
+          value={fmtDuration(cur?.time_to_merge_secs ?? null, t)}
           footer={
             <DurationTrend
               current={cur?.time_to_merge_secs ?? null}

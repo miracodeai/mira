@@ -1,3 +1,5 @@
+import { formatChartDate, formatSeconds } from "@/lib/format-review-time"
+import { getLocale, plural as pluralize, t, useI18n } from "@/i18n"
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router"
 import {
@@ -39,7 +41,8 @@ import { api, type OrgLearnedRuleModel } from "@/lib/api"
 import { useAsync, useDocumentTitle } from "@/lib/hooks"
 
 export function DashboardPage() {
-  useDocumentTitle("Dashboard")
+  useI18n()
+  useDocumentTitle(t("Dashboard"))
   const [period, setPeriod] = useState<"day" | "week" | "month">("day")
 
   const { data: stats, loading: statsLoading } = useAsync(() => api.getOrgStats(), [])
@@ -98,9 +101,9 @@ export function DashboardPage() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Dashboard")}</h1>
         <p className="text-sm text-muted-foreground">
-          Review activity and code quality metrics
+          {t("Review activity and code quality metrics")}
         </p>
       </div>
 
@@ -115,8 +118,7 @@ export function DashboardPage() {
             </div>
             <div className="flex-1">
               <p className="text-sm font-medium">
-                Indexing {activeJobs.length}{" "}
-                {activeJobs.length === 1 ? "repository" : "repositories"}
+                {pluralize("Indexing {count} repository", "Indexing {count} repositories", activeJobs.length)}
               </p>
               <p className="truncate text-xs text-muted-foreground">
                 {activeJobs.map((j) => j.repo).join(", ")}
@@ -130,7 +132,7 @@ export function DashboardPage() {
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>PRs Reviewed</CardDescription>
+            <CardDescription>{t("PRs Reviewed")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {statsLoading ? <Skeleton className="h-9 w-16" /> : (rs?.total_reviews ?? 0)}
             </CardTitle>
@@ -144,21 +146,21 @@ export function DashboardPage() {
             ) : rs && rs.total_reviews > 0 ? (
               <>
                 <div className="font-medium">
-                  Avg {rs.avg_comments_per_pr.toFixed(1)} comments per PR
+                  {t("Avg {average} comments per PR", { average: rs.avg_comments_per_pr.toLocaleString(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })}
                 </div>
                 <div className="text-muted-foreground">
-                  {rs.total_files_reviewed} files scanned
+                  {pluralize("{count} file scanned", "{count} files scanned", rs.total_files_reviewed)}
                 </div>
               </>
             ) : (
-              <div className="text-muted-foreground">No reviews yet</div>
+              <div className="text-muted-foreground">{t("No reviews yet")}</div>
             )}
           </CardFooter>
         </Card>
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Issues Found</CardDescription>
+            <CardDescription>{t("Issues Found")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {statsLoading ? <Skeleton className="h-9 w-16" /> : (rs?.total_comments ?? 0)}
             </CardTitle>
@@ -172,11 +174,10 @@ export function DashboardPage() {
             ) : (
               <>
                 <div className="font-medium">
-                  {rs?.total_blockers ?? 0} blockers, {rs?.total_warnings ?? 0}{" "}
-                  warnings
+                  {pluralize("{count} blocker", "{count} blockers", rs?.total_blockers ?? 0)}, {pluralize("{count} warning", "{count} warnings", rs?.total_warnings ?? 0)}
                 </div>
                 <div className="text-muted-foreground">
-                  {rs?.total_suggestions ?? 0} suggestions
+                  {pluralize("{count} suggestion", "{count} suggestions", rs?.total_suggestions ?? 0)}
                 </div>
               </>
             )}
@@ -185,12 +186,12 @@ export function DashboardPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Avg Review Time</CardDescription>
+            <CardDescription>{t("Avg Review Time")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {statsLoading ? (
                 <Skeleton className="h-9 w-20" />
               ) : rs && rs.avg_duration_ms > 0 ? (
-                `${(rs.avg_duration_ms / 1000).toFixed(1)}s`
+                formatSeconds(rs.avg_duration_ms / 1000)
               ) : (
                 "—"
               )}
@@ -205,10 +206,10 @@ export function DashboardPage() {
             ) : (
               <>
                 <div className="font-medium">
-                  {rs ? fmt(rs.total_lines_changed) : "0"} lines reviewed
+                  {t("{count} lines reviewed", { count: fmt(rs?.total_lines_changed ?? 0) })}
                 </div>
                 <div className="text-muted-foreground">
-                  {rs ? fmt(rs.total_tokens) : "0"} tokens used
+                  {t("{count} tokens used", { count: fmt(rs?.total_tokens ?? 0) })}
                 </div>
               </>
             )}
@@ -217,7 +218,7 @@ export function DashboardPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Repositories</CardDescription>
+            <CardDescription>{t("Repositories")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {statsLoading ? <Skeleton className="h-9 w-12" /> : (stats?.total_repos ?? 0)}
             </CardTitle>
@@ -231,10 +232,10 @@ export function DashboardPage() {
             ) : (
               <>
                 <div className="font-medium">
-                  {stats?.total_files ?? 0} files indexed
+                  {pluralize("{count} file indexed", "{count} files indexed", stats?.total_files ?? 0)}
                 </div>
                 <div className="text-muted-foreground">
-                  {stats?.total_edges ?? 0} repository relationships
+                  {pluralize("{count} repository relationship", "{count} repository relationships", stats?.total_edges ?? 0)}
                 </div>
               </>
             )}
@@ -264,7 +265,7 @@ export function DashboardPage() {
                 : "border-input bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             }`}
           >
-            {p === "day" ? "Daily" : p === "week" ? "Weekly" : "Monthly"}
+            {p === "day" ? t("Daily") : p === "week" ? t("Weekly") : t("Monthly")}
           </button>
         ))}
       </div>
@@ -273,8 +274,8 @@ export function DashboardPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Lines Reviewed</CardTitle>
-            <CardDescription>Lines of code scanned per period</CardDescription>
+            <CardTitle>{t("Lines Reviewed")}</CardTitle>
+            <CardDescription>{t("Lines of code scanned per period")}</CardDescription>
           </CardHeader>
           <CardContent>
             {timeseriesLoading ? (
@@ -289,8 +290,8 @@ export function DashboardPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Reviews Over Time</CardTitle>
-            <CardDescription>PRs reviewed and issues found</CardDescription>
+            <CardTitle>{t("Reviews Over Time")}</CardTitle>
+            <CardDescription>{t("PRs reviewed and issues found")}</CardDescription>
           </CardHeader>
           <CardContent>
             {timeseriesLoading ? (
@@ -305,8 +306,8 @@ export function DashboardPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Token Usage</CardTitle>
-            <CardDescription>LLM tokens consumed over time</CardDescription>
+            <CardTitle>{t("Token Usage")}</CardTitle>
+            <CardDescription>{t("LLM tokens consumed over time")}</CardDescription>
           </CardHeader>
           <CardContent>
             {timeseriesLoading ? (
@@ -322,8 +323,8 @@ export function DashboardPage() {
         {/* Severity stacked bar */}
         <Card>
           <CardHeader>
-            <CardTitle>Issue Severity</CardTitle>
-            <CardDescription>Comments by severity level per period</CardDescription>
+            <CardTitle>{t("Issue Severity")}</CardTitle>
+            <CardDescription>{t("Comments by severity level per period")}</CardDescription>
           </CardHeader>
           <CardContent>
             {timeseriesLoading ? (
@@ -337,14 +338,13 @@ export function DashboardPage() {
         </Card>
       </div>
 
-
       {/* Category bar chart — full width */}
       {periodStats && Object.keys(periodStats.categories).length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>Issue Categories</CardTitle>
+            <CardTitle>{t("Issue Categories")}</CardTitle>
             <CardDescription>
-              Most common issue types across all reviews
+              {t("Most common issue types across all reviews")}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -359,15 +359,13 @@ export function DashboardPage() {
 // ── Helpers ──
 
 function fmt(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
+  return new Intl.NumberFormat(getLocale(), { notation: "compact", maximumFractionDigits: 1 }).format(n)
 }
 
 function Empty() {
   return (
     <div className="flex h-[250px] items-center justify-center text-sm text-muted-foreground">
-      No data yet
+      {t("No data yet")}
     </div>
   )
 }
@@ -376,29 +374,7 @@ function ChartSkeleton() {
   return <Skeleton className="h-[250px] w-full" />
 }
 
-function formatDate(d: string) {
-  if (d.includes("W")) {
-    // "2026-W15" → "Week 15"
-    const week = d.split("W")[1]
-    return `Week ${parseInt(week)}`
-  }
-  if (d.length === 7) {
-    // "2026-04" → "Apr 2026"
-    const [y, m] = d.split("-")
-    const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-    return `${months[parseInt(m) - 1]} ${y}`
-  }
-  // day format — show M/D
-  const parts = d.split("-")
-  return `${parseInt(parts[1])}/${parseInt(parts[2])}`
-}
-
 // ── Reviews line chart ──
-
-const reviewsConfig = {
-  reviews: { label: "Reviews", color: "var(--chart-1)" },
-  comments: { label: "Issues", color: "var(--chart-2)" },
-} satisfies ChartConfig
 
 type TSPoint = {
   date: string
@@ -413,8 +389,12 @@ type TSPoint = {
 }
 
 function ReviewsChart({ data, useBars }: { data: TSPoint[]; useBars: boolean }) {
+  const reviewsConfig = {
+    reviews: { label: t("Reviews"), color: "var(--chart-1)" },
+    comments: { label: t("Issues"), color: "var(--chart-2)" },
+  } satisfies ChartConfig
   const xAxis = (
-    <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={8} tickFormatter={formatDate} />
+    <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={8} tickFormatter={formatChartDate} />
   )
   if (useBars) {
     return (
@@ -444,13 +424,12 @@ function ReviewsChart({ data, useBars }: { data: TSPoint[]; useBars: boolean }) 
 
 // ── Tokens chart ──
 
-const tokensConfig = {
-  tokens_used: { label: "Tokens", color: "var(--chart-3)" },
-} satisfies ChartConfig
-
 function TokensChart({ data, useBars }: { data: TSPoint[]; useBars: boolean }) {
+  const tokensConfig = {
+    tokens_used: { label: t("Tokens"), color: "var(--chart-3)" },
+  } satisfies ChartConfig
   const xAxis = (
-    <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={8} tickFormatter={formatDate} />
+    <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={8} tickFormatter={formatChartDate} />
   )
   if (useBars) {
     return (
@@ -478,13 +457,12 @@ function TokensChart({ data, useBars }: { data: TSPoint[]; useBars: boolean }) {
 
 // ── Lines chart ──
 
-const linesConfig = {
-  lines_changed: { label: "Lines", color: "var(--chart-4)" },
-} satisfies ChartConfig
-
 function LinesChart({ data, useBars }: { data: TSPoint[]; useBars: boolean }) {
+  const linesConfig = {
+    lines_changed: { label: t("Lines"), color: "var(--chart-4)" },
+  } satisfies ChartConfig
   const xAxis = (
-    <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={8} tickFormatter={formatDate} />
+    <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={8} tickFormatter={formatChartDate} />
   )
   if (useBars) {
     return (
@@ -515,13 +493,12 @@ function LinesChart({ data, useBars }: { data: TSPoint[]; useBars: boolean }) {
 
 // ── Severity stacked bar ──
 
-const severityBarConfig = {
-  blockers: { label: "Blockers", color: "oklch(0.95 0 0)" },
-  warnings: { label: "Warnings", color: "oklch(0.65 0 0)" },
-  suggestions: { label: "Suggestions", color: "oklch(0.40 0 0)" },
-} satisfies ChartConfig
-
 function SeverityStackedBar({ data }: { data: TSPoint[] }) {
+  const severityBarConfig = {
+    blockers: { label: t("Blockers"), color: "oklch(0.95 0 0)" },
+    warnings: { label: t("Warnings"), color: "oklch(0.65 0 0)" },
+    suggestions: { label: t("Suggestions"), color: "oklch(0.40 0 0)" },
+  } satisfies ChartConfig
   return (
     <ChartContainer config={severityBarConfig} className="h-[250px] w-full">
       <BarChart data={data}>
@@ -531,7 +508,7 @@ function SeverityStackedBar({ data }: { data: TSPoint[] }) {
           tickLine={false}
           axisLine={false}
           tickMargin={8}
-          tickFormatter={formatDate}
+          tickFormatter={formatChartDate}
         />
         <ChartTooltip content={<ChartTooltipContent />} />
         <Bar dataKey="blockers" stackId="severity" fill="var(--color-blockers)" radius={[0, 0, 0, 0]} />
@@ -557,15 +534,14 @@ const CATEGORY_LABELS: Record<string, string> = {
   other: "Other",
 }
 
-const catConfig = {
-  count: { label: "Issues", color: "var(--chart-2)" },
-} satisfies ChartConfig
-
 function CategoryBarChart({ categories }: { categories: Record<string, number> }) {
+  const catConfig = {
+    count: { label: t("Issues"), color: "var(--chart-2)" },
+  } satisfies ChartConfig
   const data = Object.entries(categories)
     .sort(([, a], [, b]) => b - a)
     .slice(0, 8)
-    .map(([name, count]) => ({ name: CATEGORY_LABELS[name] || name, count }))
+    .map(([name, count]) => ({ name: CATEGORY_LABELS[name] ? t(CATEGORY_LABELS[name]) : name, count }))
 
   return (
     <ChartContainer config={catConfig} className="h-[250px] w-full">
@@ -590,12 +566,12 @@ function PendingLearningsCard({ rules }: { rules: OrgLearnedRuleModel[] }) {
         <div className="flex items-center justify-between gap-3">
           <div>
             <CardTitle className="text-base">
-              {rules.length} learning{rules.length !== 1 ? "s" : ""} awaiting approval
+              {pluralize("{count} learning awaiting approval", "{count} learnings awaiting approval", rules.length)}
             </CardTitle>
-            <CardDescription>Approve before they affect reviews.</CardDescription>
+            <CardDescription>{t("Approve before they affect reviews.")}</CardDescription>
           </div>
           <Button asChild size="sm">
-            <a href={href}>Review &amp; approve</a>
+            <a href={href}>{t("Review & approve")}</a>
           </Button>
         </div>
       </CardHeader>
@@ -626,7 +602,7 @@ function PendingLearningsCard({ rules }: { rules: OrgLearnedRuleModel[] }) {
             href={href}
             className="block border-t px-4 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted"
           >
-            +{more} more pending
+            +{more} {t("more pending")}
           </a>
         )}
       </CardContent>
@@ -640,10 +616,10 @@ function SecurityAlertsCard({
   summary: import("@/lib/api").VulnerabilitySummary
 }) {
   const buckets: { label: string; count: number; cls: string }[] = [
-    { label: "Critical", count: summary.critical, cls: "text-red-300" },
-    { label: "High", count: summary.high, cls: "text-orange-300" },
-    { label: "Moderate", count: summary.moderate, cls: "text-yellow-300" },
-    { label: "Low", count: summary.low, cls: "text-zinc-300" },
+    { label: t("Critical"), count: summary.critical, cls: "text-red-300" },
+    { label: t("High"), count: summary.high, cls: "text-orange-300" },
+    { label: t("Moderate"), count: summary.moderate, cls: "text-yellow-300" },
+    { label: t("Low"), count: summary.low, cls: "text-zinc-300" },
   ]
 
   return (
@@ -651,7 +627,7 @@ function SecurityAlertsCard({
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between">
           <div>
-            <CardDescription>Security alerts</CardDescription>
+            <CardDescription>{t("Security alerts")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {summary.total}
             </CardTitle>
@@ -660,14 +636,14 @@ function SecurityAlertsCard({
             href="/vulnerabilities"
             className="text-xs font-medium text-muted-foreground underline-offset-2 hover:underline"
           >
-            View all →
+            {t("View all →")}
           </a>
         </div>
       </CardHeader>
       <CardFooter>
         {summary.total === 0 ? (
           <div className="text-sm text-muted-foreground">
-            No known vulnerabilities across the org.
+            {t("No known vulnerabilities across the org.")}
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">

@@ -1,3 +1,4 @@
+import { plural as pluralize, t, useI18n } from "@/i18n"
 import { Loader2, Search } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
@@ -17,7 +18,8 @@ import { api, type RepoListItem } from "@/lib/api"
 import { useDocumentTitle } from "@/lib/hooks"
 
 export function ReposPage() {
-  useDocumentTitle("Repositories")
+  useI18n()
+  useDocumentTitle(t("Repositories"))
   const [repos, setRepos] = useState<RepoListItem[]>([])
   const [loading, setLoading] = useState(true)
   const [searchParams] = useSearchParams()
@@ -45,9 +47,9 @@ export function ReposPage() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Repositories")}</h1>
         <p className="text-sm text-muted-foreground">
-          All repositories and their indexing status
+          {t("All repositories and their indexing status")}
         </p>
       </div>
 
@@ -59,7 +61,7 @@ export function ReposPage() {
             <div className="relative flex h-8 w-8 items-center justify-center">
               <div className="absolute inset-1 rounded-full border-2 border-primary/40 border-t-primary [animation:spin_1s_linear_infinite]" />
             </div>
-            <p className="text-sm font-medium">Indexing in progress...</p>
+            <p className="text-sm font-medium">{t("Indexing in progress...")}</p>
           </CardContent>
         </Card>
       )}
@@ -67,7 +69,7 @@ export function ReposPage() {
       <div className="relative max-w-sm">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
-          placeholder="Search repositories..."
+          placeholder={t("Search repositories...")}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="pl-9"
@@ -80,10 +82,10 @@ export function ReposPage() {
             {loading ? (
               <Skeleton className="h-6 w-32" />
             ) : (
-              `${filtered.length} repositories`
+              pluralize("{count} repository", "{count} repositories", filtered.length)
             )}
           </CardTitle>
-          <CardDescription>Click a repository to view details</CardDescription>
+          <CardDescription>{t("Click a repository to view details")}</CardDescription>
         </CardHeader>
         <CardContent>
           {loading ? (
@@ -129,7 +131,7 @@ export function ReposPage() {
                       <StatusBadge status={r.status} error={r.error} />
                       {r.status === "ready" && (
                         <span className="text-sm font-medium">
-                          {r.file_count} files
+                          {pluralize("{count} file", "{count} files", r.file_count)}
                         </span>
                       )}
                     </div>
@@ -139,7 +141,7 @@ export function ReposPage() {
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
-              No repositories found.
+              {t("No repositories found.")}
             </p>
           )}
         </CardContent>
@@ -154,7 +156,7 @@ function StatusBadge({ status, error }: { status: string; error?: string }) {
       return (
         <Badge variant="secondary" className="gap-1">
           <Loader2 className="h-3 w-3 animate-spin" />
-          Indexing
+          {t("Indexing")}
         </Badge>
       )
     case "ready":
@@ -162,19 +164,19 @@ function StatusBadge({ status, error }: { status: string; error?: string }) {
     case "empty":
       return (
         <Badge variant="outline" className="text-muted-foreground" title={error}>
-          Empty
+          {t("Empty")}
         </Badge>
       )
     case "failed":
       return (
         <Badge variant="destructive" title={error}>
-          Failed
+          {t("Failed")}
         </Badge>
       )
     default:
       return (
         <Badge variant="outline" className="text-muted-foreground">
-          Pending
+          {t("Pending")}
         </Badge>
       )
   }

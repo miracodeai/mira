@@ -1,3 +1,5 @@
+import { useI18n } from "@/i18n"
+import { useGraphLabels } from "./use-graph-labels"
 import dagre from "dagre"
 import {
   ReactFlow,
@@ -34,6 +36,7 @@ const NODE_W = 200
 const NODE_H = 60
 
 function BlastNode({ data }: NodeProps<Node<BlastNodeData>>) {
+  const { t } = useI18n()
   const navigate = useNavigate()
   const style = KIND_STYLES[data.kind]
 
@@ -53,7 +56,7 @@ function BlastNode({ data }: NodeProps<Node<BlastNodeData>>) {
       <Handle type="target" position={Position.Left} className="!h-2 !w-2 !border-0 !bg-zinc-500" />
       <Handle type="source" position={Position.Right} className="!h-2 !w-2 !border-0 !bg-zinc-500" />
       <div className={`text-xs font-bold ${style.text}`}>
-        {data.kind === "core" ? "CORE" : data.kind === "cross-repo" ? "CROSS-REPO" : "DEPENDENT"}
+        {t(data.kind === "core" ? "CORE" : data.kind === "cross-repo" ? "CROSS-REPO" : "DEPENDENT")}
       </div>
       <div className="truncate text-sm font-medium text-zinc-100">
         {(data.label as string).split("/").pop()}
@@ -82,6 +85,7 @@ export function BlastGraph({
   dependents: { path: string; summary: string; symbols: string[] }[]
   crossRepo: { repo: string; refCount: number }[]
 }) {
+  const graphLabels = useGraphLabels()
   const { nodes, edges } = useMemo(() => {
     const g = new dagre.graphlib.Graph()
     g.setGraph({ rankdir: "LR", nodesep: 30, ranksep: 80 })
@@ -197,6 +201,7 @@ export function BlastGraph({
   return (
     <div className="h-[400px] w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
       <ReactFlow
+        ariaLabelConfig={graphLabels}
         nodes={n}
         edges={e}
         onNodesChange={onNodesChange}
