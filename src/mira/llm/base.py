@@ -180,6 +180,8 @@ class OpenAICompatibleProvider:
         self.total_cache_write_tokens = 0
         self._no_forced_tool_choice: set[str] = set()
         self._no_reasoning: set[str] = set()
+        # Models that rejected ``temperature`` (deprecated or unsupported).
+        self._no_temperature: set[str] = set()
         # Per-model output budget after an endpoint rejected the configured one.
         self._budget_caps: dict[str, int] = {}
 
@@ -373,6 +375,33 @@ class OpenAICompatibleProvider:
         self._remove_reasoning(body)
         self._no_reasoning.add(api_model)
         self._apply_reasoning_off(body, protocol)
+
+    @staticmethod
+    def _temperature_rejected(resp: httpx.Response) -> bool:
+        """True when a 400 says this model does not accept ``temperature``.
+
+        A bad value (out of range) is not this case: that still wants the
+        parameter, just a different number. Deprecated and unsupported mean
+        the field must be left out.
+        """
+        if resp.status_code != 400:
+            return False
+        text = resp.text.lower()
+        if "temperature" not in text:
+            return False
+        refused = ("deprecated", "unsupported", "not supported", "does not support")
+        return any(token in text for token in refused)
+
+    def _drop_rejected_temperature(self, body: dict, api_model: str) -> None:
+        """Strip ``temperature`` after a 400 and remember the model."""
+        logger.info("Model %s rejected temperature; retrying without it", api_model)
+        body.pop("temperature", None)
+        self._no_temperature.add(api_model)
+
+    def _omit_remembered_temperature(self, body: dict) -> None:
+        """Drop ``temperature`` for a model that already refused it."""
+        if body.get("model") in self._no_temperature:
+            body.pop("temperature", None)
 
     def _apply_reasoning(self, body: dict, protocol: str = "chat") -> None:
         """Add the provider's documented reasoning toggle and effort field.

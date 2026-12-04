@@ -78,6 +78,7 @@ class LLMProvider(OpenAICompatibleProvider):
         self._apply_prompt_caching(body)
         if omit_temperature:
             body.pop("temperature", None)
+        self._omit_remembered_temperature(body)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             resp = await client.post(
@@ -97,6 +98,10 @@ class LLMProvider(OpenAICompatibleProvider):
                     body["temperature"] = (
                         temperature if temperature is not None else self.config.temperature
                     )
+                self._omit_remembered_temperature(body)
+                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
                 resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
             # Twice: the limit the error names, then the floor if that is refused too.
             for _ in range(2):
@@ -178,6 +183,7 @@ class LLMProvider(OpenAICompatibleProvider):
         self._cap_output_budget(body)
         self._apply_reasoning(body)
         self._apply_prompt_caching(body)
+        self._omit_remembered_temperature(body)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             started = time.monotonic()
@@ -223,6 +229,10 @@ class LLMProvider(OpenAICompatibleProvider):
                 body["temperature"] = (
                     temperature if temperature is not None else self.config.temperature
                 )
+                self._omit_remembered_temperature(body)
+                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, api_model)
                 resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
             # Twice: the limit the error names, then the floor if that is refused too.
             for _ in range(2):
@@ -314,6 +324,7 @@ class LLMProvider(OpenAICompatibleProvider):
         self._cap_output_budget(body)
         self._apply_reasoning(body)
         self._apply_prompt_caching(body, conversation=True)
+        self._omit_remembered_temperature(body)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             resp = await client.post(
@@ -330,6 +341,10 @@ class LLMProvider(OpenAICompatibleProvider):
                 body["temperature"] = (
                     temperature if temperature is not None else self.config.temperature
                 )
+                self._omit_remembered_temperature(body)
+                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
                 resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
             # Twice: the limit the error names, then the floor if that is refused too.
             for _ in range(2):

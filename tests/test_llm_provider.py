@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -1242,3 +1243,116 @@ class TestResponseDiagnostics:
         log = "\n".join(r.getMessage() for r in caplog.records)
         assert "transport error" in log
         assert "ReadError" in log
+
+
+class TestDeprecatedTemperature:
+    """Claude models that deprecate ``temperature`` must be retried without it.
+
+    Self-critique and summary regeneration send ``temperature=0`` with thinking
+    off, so the reasoning path does not drop the field for them.
+    """
+
+    _TOOL = {"type": "function", "function": {"name": "submit_review", "parameters": {}}}
+
+    def _client(self, responses):
+        # The provider mutates one body dict across retries, so the recorded
+        # json has to be a copy taken at post time.
+        sent: list[dict] = []
+
+        async def post(*_args, **kwargs):
+            sent.append(copy.deepcopy(kwargs["json"]))
+            return responses.pop(0)
+
+        mock_client = AsyncMock()
+        mock_client.post = post
+        mock_client.sent = sent
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=False)
+        return mock_client
+
+    def _provider(self) -> LLMProvider:
+        return LLMProvider(LLMConfig(model="claude-sonnet-5-5", reasoning_effort="off"))
+
+    @pytest.mark.asyncio
+    async def test_retries_without_temperature_when_deprecated(self):
+        provider = self._provider()
+        rejected = _mock_httpx_response(
+            {"error": {"message": "`temperature` is deprecated for this model."}},
+            status_code=400,
+        )
+        ok = _mock_httpx_response(_make_response_json("summary"))
+
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            client = self._client([rejected, ok])
+            cls.return_value = client
+            result = await provider.complete(
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                temperature=0.0,
+            )
+
+        assert result == "summary"
+        assert client.sent[0]["temperature"] == 0.0
+        assert "temperature" not in client.sent[1]
+        assert "claude-sonnet-5-5" in provider._no_temperature
+
+    @pytest.mark.asyncio
+    async def test_remembered_model_omits_temperature(self):
+        provider = self._provider()
+        provider._no_temperature.add("claude-sonnet-5-5")
+        ok = _mock_httpx_response(_make_response_json("summary"))
+
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            client = self._client([ok])
+            cls.return_value = client
+            await provider.complete(
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                temperature=0.0,
+            )
+
+        assert len(client.sent) == 1
+        assert "temperature" not in client.sent[0]
+
+    @pytest.mark.asyncio
+    async def test_tool_call_retries_without_temperature(self):
+        provider = self._provider()
+        rejected = _mock_httpx_response(
+            {"error": {"message": "`temperature` is deprecated for this model."}},
+            status_code=400,
+        )
+        ok = _mock_httpx_response(_make_tool_response_json('{"verdicts": []}'))
+
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            client = self._client([rejected, ok])
+            cls.return_value = client
+            result = await provider.complete_with_tools(
+                [{"role": "user", "content": "hi"}],
+                tools=[self._TOOL],
+                temperature=0.0,
+            )
+
+        assert result == '{"verdicts": []}'
+        assert client.sent[0]["temperature"] == 0.0
+        assert "temperature" not in client.sent[1]
+
+    @pytest.mark.asyncio
+    async def test_out_of_range_temperature_is_not_dropped(self):
+        provider = self._provider()
+        err = _mock_httpx_response(
+            {"error": {"message": "temperature must be between 0 and 1"}},
+            status_code=400,
+        )
+
+        with (
+            patch("mira.llm.provider.httpx.AsyncClient") as cls,
+            pytest.raises(LLMError),
+        ):
+            cls.return_value = self._client([err, err, err])
+            await provider.complete(
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                temperature=0.0,
+            )
+
+        assert "claude-sonnet-5-5" not in provider._no_temperature
