@@ -1212,6 +1212,13 @@ class ReviewEngine:
                 if result.key_issues:
                     result.key_issues = _drop_orphan_key_issues(result.key_issues, kept)
 
+        if result.summary == "No issues found." and not result.comments and open_threads:
+            count = len(open_threads)
+            result.summary = (
+                f"No new findings in this review. {count} earlier review "
+                f"{'thread remains' if count == 1 else 'threads remain'} unresolved."
+            )
+
         if result.walkthrough:
             unverified = (
                 result.unverified_findings if self.config.review.show_unverified_findings else []
