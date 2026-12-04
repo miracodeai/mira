@@ -998,26 +998,23 @@ class ReviewEngine:
         review_round = 1
         is_review_rest = getattr(self, "_review_only_paths", None) is not None
         resolved_thread_dicts: list[dict] = []
-        # Threads from earlier rounds nobody has resolved. The walkthrough is
-        # the verdict on the whole PR, so they count in its score, its key
-        # issues and its footer alongside what this round finds. Outdated
-        # threads (the code they point at has since changed) are left out, and
-        # so is a review-rest run, which continues round 1: its threads were
-        # filed minutes ago by the same review, not left open from an earlier one.
+        # The score covers the whole PR, including unresolved findings from
+        # prior files when review-rest only reviews the remaining files.
         open_threads: list[BotThreadRecord] = []
         try:
             if self.bot_name and self.provider is not None:
+                # GitHub already knows the authenticated reviewer. Its login
+                # can differ from the configured command name.
+                bot_login = None if pr_info.platform == "github" else self.bot_name
                 all_bot_threads = await self.provider.get_all_bot_threads(
                     pr_info,
-                    self.bot_name,
+                    bot_login,
                 )
                 if all_bot_threads and not is_review_rest:
                     review_round = 2
-                open_threads = (
-                    []
-                    if is_review_rest
-                    else [t for t in all_bot_threads if not t.is_resolved and not t.is_outdated]
-                )
+                open_threads = [
+                    t for t in all_bot_threads if not t.is_resolved and not t.is_outdated
+                ]
                 resolved_thread_dicts = [
                     {
                         "path": t.path,
@@ -1286,16 +1283,17 @@ class ReviewEngine:
                     )
                     score_block = result.score_block(pr_info.head_sha)
                     walkthrough = result.walkthrough
+                    displayed_threads = [] if is_review_rest else open_threads
                     if score_block and result.formal_review_score is None:
                         walkthrough = replace(walkthrough, confidence_score=None)
                     markdown = walkthrough.to_markdown(
                         bot_name=self.bot_name,
                         review_stats=stats,
-                        existing_issues=len(open_threads),
+                        existing_issues=len(displayed_threads),
                         blast_radius=cross_repo_blast,
                         reviewed_files=result.reviewed_files,
                         total_comments=len(result.comments),
-                        key_issues=_with_open_thread_issues(result.key_issues, open_threads)
+                        key_issues=_with_open_thread_issues(result.key_issues, displayed_threads)
                         or None,
                         skipped_paths=result.skipped_paths or None,
                         total_paths=result.total_paths or None,
