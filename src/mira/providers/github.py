@@ -622,7 +622,12 @@ class GitHubProvider(BaseProvider):
                         event="COMMENT",
                         comments=[],
                     )
-                except GithubException as exc:
+                except _RETRYABLE as exc:
+                    if score_block:
+                        # Retrying the batch can repost the individual comments above.
+                        raise ProviderError("Failed to post formal review score") from exc
+                    if not isinstance(exc, GithubException):
+                        raise
                     logger.warning(
                         "Summary-only fallback also failed (%s): %s",
                         exc.status,

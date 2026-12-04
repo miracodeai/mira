@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from github import GithubException
 
+from mira.exceptions import ProviderError
 from mira.models import (
     ChunkFailure,
     PRInfo,
@@ -114,7 +115,12 @@ async def test_github_zero_findings_submits_formal_review(result, incomplete, sh
 
 
 @pytest.mark.asyncio
-async def test_github_inline_fallback_keeps_formal_score(result):
+@pytest.mark.parametrize(
+    "footer_error",
+    [None, GithubException(503, {"message": "unavailable"}), ConnectionError("disconnected")],
+    ids=["success", "http-error", "transport-error"],
+)
+async def test_github_inline_fallback_keeps_formal_score(result, footer_error):
     result.comments = [
         ReviewComment(
             path="a.py",
@@ -128,14 +134,28 @@ async def test_github_inline_fallback_keeps_formal_score(result):
         )
     ]
     gh, _, pr, pinned = _github()
-    pr.create_review.side_effect = [GithubException(422, {"message": "bad line"}), MagicMock()]
+
+    def submit_review(**kwargs):
+        if kwargs["comments"]:
+            raise GithubException(422, {"message": "bad line"})
+        if footer_error is not None:
+            raise footer_error
+        return MagicMock()
+
+    pr.create_review.side_effect = submit_review
     pr.create_review_comment.return_value = MagicMock(id=42)
 
+    provider = GitHubProvider(token="test")
     with patch("mira.providers.github.Github", return_value=gh):
-        ids = await GitHubProvider(token="test").post_review(_pr_info(), result)
+        if footer_error is None:
+            assert await provider.post_review(_pr_info(), result) == [42]
+        else:
+            with pytest.raises(ProviderError, match="Failed to post formal review score") as raised:
+                await provider.post_review(_pr_info(), result)
+            assert raised.value.__cause__ is footer_error
 
-    assert ids == [42]
     assert pr.create_review.call_count == 2
+    pr.create_review_comment.assert_called_once()
     assert pr.create_review_comment.call_args.kwargs["commit"] is pinned
     first, last = [call.kwargs for call in pr.create_review.call_args_list]
     assert len(first["comments"]) == 1
