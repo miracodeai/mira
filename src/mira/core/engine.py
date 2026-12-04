@@ -625,6 +625,8 @@ class ReviewEngine:
         self._index_was_empty = False
         self._agentic_source_fetcher: SourceFetcher | None = None
         self._agentic_repo_tree: list[str] = []
+        self._review_only_paths: set[str] | None = None
+        self._review_only_paths_head: str | None = None
 
     async def _post_placeholder_comment(self, pr_info: PRInfo) -> int | None:
         """Post an immediate 'Reviewing this PR...' comment and return its ID.
@@ -900,6 +902,12 @@ class ReviewEngine:
 
         pr_info = await self.provider.get_pr_info(pr_url)
         self._pr_info = pr_info
+        selection_head = getattr(self, "_review_only_paths_head", None)
+        if self._review_only_paths is not None and (
+            not selection_head or selection_head != pr_info.head_sha
+        ):
+            # The saved skipped-path set belongs to a different snapshot.
+            self._review_only_paths = None
 
         run_id = await self._start_check(pr_info)
         try:

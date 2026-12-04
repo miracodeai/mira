@@ -186,7 +186,27 @@ class GrokCLIProvider(CLIProviderBase):
             raise LLMError("grok_malformed_output", excerpt=stdout[:1000])
 
         if envelope.get("type") == "error":
-            detail = str(envelope.get("message") or "unknown error")[:500]
+            message = str(envelope.get("message") or "unknown error")
+            detail = message[:500]
+            structured = envelope
+            # The CLI nests its retry metadata inside an "Internal error"
+            # message. Only the explicit error kind is a provider timeout;
+            # request failures that merely mention a deadline stay unchanged.
+            if envelope.get("error_kind") is None and message.startswith("Internal error:"):
+                try:
+                    inner = json.loads(message.removeprefix("Internal error:").strip())
+                except ValueError:
+                    inner = None
+                if isinstance(inner, dict):
+                    structured = inner
+            if structured.get("error_kind") == "retry_deadline":
+                duration = re.search(r"\b(\d+(?:\.\d+)?)s\b", str(structured.get("message") or ""))
+                raise LLMError(
+                    "grok_timeout",
+                    seconds=duration.group(1) if duration else "unknown",
+                    error_kind="retry_deadline",
+                    detail=detail,
+                )
             raise self._classify(detail, returncode, fallback="grok_api_error")
 
         self._record_usage(envelope.get("usage"), prompt, str(envelope.get("text") or ""))

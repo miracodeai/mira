@@ -115,44 +115,41 @@ async def run_pr_review(
     """
     repo_full = f"{owner}/{repo}"
 
-    # Atomically claim the slot — avoids stacking redundant runs when
-    # two concurrent webhooks arrive. Returns False if already reviewing.
-    if not review_tracker.try_start(repo_full, number, pr_title, pr_url):
-        logger.info("Review already in progress for %s, skipping", pr_url)
+    # A push during an older review must survive the duplicate guard. The
+    # current worker coalesces it and reads the forge head again before exit.
+    if not review_tracker.try_start(repo_full, number, pr_title, pr_url, coalesce=True):
+        logger.info("Review already in progress for %s; retained latest-head recheck", pr_url)
         return
 
-    config = load_config()
-    from mira.dashboard.models_config import llm_config_for
-
-    llm = create_llm(llm_config_for("review", config.llm))
-    indexing_llm = create_llm(llm_config_for("indexing", config.llm))
-    security_llm = create_llm(llm_config_for("security", config.llm))
-    engine = ReviewEngine(
-        config=config,
-        llm=llm,
-        provider=provider,
-        bot_name=bot_name,
-        indexing_llm=indexing_llm,
-        security_llm=security_llm,
-    )
-
-    from mira.dashboard.api import _app_db
-
-    # Keep visibility current — the blast-radius filter relies on it to avoid
-    # naming private repos in a public repo's review.
     try:
-        _app_db.set_repo_visibility(owner, repo, is_private, platform=platform)
-    except sqlite3.OperationalError as exc:
-        logger.debug("set_repo_visibility failed (ignored): %s", exc)
+        config = load_config()
+        from mira.dashboard.models_config import llm_config_for
 
-    repo_record = _app_db.get_repo(owner, repo, platform=platform)
-    is_indexed = bool(repo_record and repo_record.status == "ready")
+        def engine_factory() -> ReviewEngine:
+            return ReviewEngine(
+                config=config,
+                llm=create_llm(llm_config_for("review", config.llm)),
+                provider=provider,
+                bot_name=bot_name,
+                indexing_llm=create_llm(llm_config_for("indexing", config.llm)),
+                security_llm=create_llm(llm_config_for("security", config.llm)),
+            )
 
-    logger.info("Reviewing %s (indexed=%s)", pr_url, is_indexed)
-    try:
-        result = await engine.review_pr(pr_url)
-        review_tracker.complete(repo_full, number)
-    except Exception as exc:
+        from mira.dashboard.api import _app_db
+
+        # Keep visibility current without exposing private repos in public reviews.
+        try:
+            _app_db.set_repo_visibility(owner, repo, is_private, platform=platform)
+        except sqlite3.OperationalError as exc:
+            logger.debug("set_repo_visibility failed (ignored): %s", exc)
+
+        repo_record = _app_db.get_repo(owner, repo, platform=platform)
+        is_indexed = bool(repo_record and repo_record.status == "ready")
+        logger.info("Reviewing %s (indexed=%s)", pr_url, is_indexed)
+        result, head_sha = await _review_latest_heads(
+            engine_factory, provider, repo_full, number, pr_url
+        )
+    except BaseException as exc:
         review_tracker.fail(repo_full, number, str(exc))
         raise
 
@@ -174,6 +171,7 @@ async def run_pr_review(
         "repo": repo_full,
         "pr_url": pr_url,
         "number": number,
+        "head_sha": head_sha,
         "comments": len(result.comments),
         "key_issues": len(result.key_issues),
         "severities": {sev.name.lower(): n for sev, n in stats.items()},
@@ -181,6 +179,65 @@ async def run_pr_review(
     await dispatch_event(REVIEW_COMPLETED, event_data)
     if any(sev >= Severity.WARNING for sev in stats):
         await dispatch_event(REVIEW_HIGH_SEVERITY, event_data)
+
+
+async def _review_latest_heads(
+    engine_factory: Any,
+    provider: Any,
+    repo: str,
+    number: int,
+    pr_url: str,
+    *,
+    only_paths: set[str] | None = None,
+    only_paths_head: str | None = "",
+) -> Any:
+    """Keep one claim until the reviewed snapshot catches the current forge head.
+
+    Webhook payload SHAs are deliberately unused: delivery can be delayed or
+    out of order. Busy deliveries only invalidate the final head read, so a
+    burst for one SHA does not pay for another identical review. This claim
+    is process-local; a restart still needs webhook redelivery/reconciliation.
+    """
+    first_pass = True
+    while True:
+        # Fetchers, source trees and context flags belong to exactly one snapshot.
+        engine = engine_factory()
+        if first_pass and only_paths is not None:
+            engine._review_only_paths = only_paths  # type: ignore[attr-defined]
+            engine._review_only_paths_head = only_paths_head  # type: ignore[attr-defined]
+        first_pass = False
+        started_version = review_tracker.request_version(repo, number)
+        failure = None
+        try:
+            result = await engine.review_pr(pr_url)
+        except Exception as exc:
+            failure = exc
+        reviewed = getattr(getattr(engine, "_pr_info", None), "head_sha", "")
+        if not isinstance(reviewed, str) or not reviewed:
+            # Providers without snapshot SHAs cannot support head comparison.
+            if failure is not None:
+                if review_tracker.request_version(repo, number) == started_version:
+                    raise failure
+                continue
+            if review_tracker.complete_if_unchanged(repo, number, started_version):
+                return result, ""
+            continue
+        while True:
+            version = review_tracker.request_version(repo, number)
+            if failure is not None and version == started_version:
+                raise failure  # no newer delivery; never paid-retry this failure
+            current = await provider.get_pr_info(pr_url)
+            if review_tracker.request_version(repo, number) != version:
+                continue  # this response predates a delivery received in flight
+            if not current.head_sha:
+                raise RuntimeError("Cannot verify the latest PR head after review")
+            if current.head_sha != reviewed:
+                logger.info("PR head changed during review of %s; reviewing latest head", pr_url)
+                break
+            if failure is not None:
+                raise failure  # duplicate delivery for the same failed snapshot
+            if review_tracker.complete_if_unchanged(repo, number, version):
+                return result, reviewed
 
 
 async def run_pr_command(
@@ -225,8 +282,6 @@ async def run_pr_command(
     from mira.dashboard.models_config import llm_config_for
 
     llm = create_llm(llm_config_for("review", config.llm))
-    indexing_llm = create_llm(llm_config_for("indexing", config.llm))
-    security_llm = create_llm(llm_config_for("security", config.llm))
 
     is_review = command == "review"
     is_review_rest = command == "review_rest"
@@ -250,44 +305,56 @@ async def run_pr_command(
                 "PR has already been covered. 🎉",
             )
             return
-        engine = ReviewEngine(
-            config=config,
-            llm=llm,
-            provider=provider,
-            bot_name=bot_name,
-            indexing_llm=indexing_llm,
-            security_llm=security_llm,
-        )
-        engine._review_only_paths = set(progress.skipped_paths)  # type: ignore[attr-defined]
-        if not review_tracker.try_start(repo_full, number, pr_title, pr_url):
-            logger.info("Review already in progress for %s, skipping", pr_url)
+        selection_head = _app_db.get_last_reviewed_sha(owner, repo, number, platform=platform)
+
+        def engine_factory() -> ReviewEngine:
+            return ReviewEngine(
+                config=config,
+                llm=create_llm(llm_config_for("review", config.llm)),
+                provider=provider,
+                bot_name=bot_name,
+                indexing_llm=create_llm(llm_config_for("indexing", config.llm)),
+                security_llm=create_llm(llm_config_for("security", config.llm)),
+            )
+
+        if not review_tracker.try_start(repo_full, number, pr_title, pr_url, coalesce=True):
+            logger.info("Review already in progress for %s; retained latest-head recheck", pr_url)
             return
         logger.info(
             "review-rest on %s by @%s — %d file(s)", pr_url, actor, len(progress.skipped_paths)
         )
         try:
-            await engine.review_pr(pr_url)
-            review_tracker.complete(repo_full, number)
-        except Exception as exc:
+            await _review_latest_heads(
+                engine_factory,
+                provider,
+                repo_full,
+                number,
+                pr_url,
+                only_paths=set(progress.skipped_paths),
+                only_paths_head=selection_head or "",
+            )
+        except BaseException as exc:
             review_tracker.fail(repo_full, number, str(exc))
             raise
     elif is_review:
-        engine = ReviewEngine(
-            config=config,
-            llm=llm,
-            provider=provider,
-            bot_name=bot_name,
-            indexing_llm=indexing_llm,
-            security_llm=security_llm,
-        )
-        if not review_tracker.try_start(repo_full, number, pr_title, pr_url):
-            logger.info("Review already in progress for %s, skipping", pr_url)
+
+        def engine_factory() -> ReviewEngine:
+            return ReviewEngine(
+                config=config,
+                llm=create_llm(llm_config_for("review", config.llm)),
+                provider=provider,
+                bot_name=bot_name,
+                indexing_llm=create_llm(llm_config_for("indexing", config.llm)),
+                security_llm=create_llm(llm_config_for("security", config.llm)),
+            )
+
+        if not review_tracker.try_start(repo_full, number, pr_title, pr_url, coalesce=True):
+            logger.info("Review already in progress for %s; retained latest-head recheck", pr_url)
             return
         logger.info("Re-review triggered for %s by @%s", pr_url, actor)
         try:
-            await engine.review_pr(pr_url)
-            review_tracker.complete(repo_full, number)
-        except Exception as exc:
+            await _review_latest_heads(engine_factory, provider, repo_full, number, pr_url)
+        except BaseException as exc:
             review_tracker.fail(repo_full, number, str(exc))
             raise
     else:

@@ -2217,6 +2217,9 @@ class TestRoundDetectionWiring:
             bot_name="mira",
         )
         engine._review_only_paths = {"src/skipped.py"}
+        mock_provider.get_pr_info.return_value.head_sha = "b" * 40
+        engine._review_only_paths_head = mock_provider.get_pr_info.return_value.head_sha
+        mock_provider.post_review = AsyncMock(return_value=[])
         await engine.review_pr("https://github.com/o/r/pull/1")
 
         assert captured["review_round"] == 1
@@ -3742,6 +3745,7 @@ class TestIncrementalWalkthroughScope:
         config.review.code_context = False
         engine = ReviewEngine(config=config, llm=mock_llm, provider=provider, bot_name="mira")
         engine._review_only_paths = {"b.py"}
+        engine._review_only_paths_head = pr_info.head_sha
 
         result = await engine.review_pr(pr_info.url)
 

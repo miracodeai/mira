@@ -17,6 +17,7 @@ class ReviewStatus:
     started_at: float = 0.0
     finished_at: float = 0.0
     error: str = ""
+    requests: int = 0
 
 
 class ReviewTracker:
@@ -47,13 +48,17 @@ class ReviewTracker:
                 started_at=time.time(),
             )
 
-    def try_start(self, repo: str, pr_number: int, pr_title: str, pr_url: str) -> bool:
-        """Atomically check and register. Returns False if already reviewing."""
+    def try_start(
+        self, repo: str, pr_number: int, pr_title: str, pr_url: str, *, coalesce: bool = False
+    ) -> bool:
+        """Claim one worker; retain a busy request when coalescing is enabled."""
         with self._lock:
             self._evict_old()
             key = self._key(repo, pr_number)
             existing = self._jobs.get(key)
             if existing and existing.status == "reviewing":
+                if coalesce:
+                    existing.requests += 1
                 return False
             self._jobs[key] = ReviewStatus(
                 repo=repo,
@@ -63,6 +68,24 @@ class ReviewTracker:
                 status="reviewing",
                 started_at=time.time(),
             )
+            return True
+
+    def request_version(self, repo: str, pr_number: int) -> int:
+        with self._lock:
+            return self._jobs[self._key(repo, pr_number)].requests
+
+    def complete_if_unchanged(self, repo: str, pr_number: int, version: int) -> bool:
+        """Release only if no request arrived during the final fresh-head read.
+
+        The version and completion share the claim lock: an event either
+        invalidates this read or claims a new worker after release.
+        """
+        with self._lock:
+            job = self._jobs[self._key(repo, pr_number)]
+            if job.requests != version:
+                return False
+            job.status = "completed"
+            job.finished_at = time.time()
             return True
 
     def complete(self, repo: str, pr_number: int) -> None:

@@ -117,7 +117,10 @@ async def resolve_verified_threads(
 
     Returns (threads_checked, threads_resolved, remaining_unresolved, decisions).
     """
-    threads = await provider.get_unresolved_bot_threads(pr_info, bot_name)
+    # GitHub's authenticated reviewer can differ from its command alias.
+    # Match the same owned author used by the engine's get_all_bot_threads.
+    bot_login = None if pr_info.platform == "github" else bot_name
+    threads = await provider.get_unresolved_bot_threads(pr_info, bot_login)
     if not threads:
         logger.debug("No unresolved bot threads found for PR %s", pr_info.url)
         return 0, 0, [], []
@@ -154,7 +157,10 @@ async def resolve_verified_threads(
                 file_groups.append((path, snippet, path_threads))
 
     verified_ids = await verify_fixes(llm, file_groups)
-    verified_set = set(verified_ids)
+    verified_set = set(verified_ids) & {thread.thread_id for thread in threads}
+    verified_ids = [
+        thread_id for thread_id in dict.fromkeys(verified_ids) if thread_id in verified_set
+    ]
 
     decisions = [
         ThreadDecision(
