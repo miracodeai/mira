@@ -230,6 +230,7 @@ class ResponsesProvider(OpenAICompatibleProvider):
         self._apply_reasoning(body, protocol="responses")
         if omit_temperature:
             body.pop("temperature", None)
+        self._omit_remembered_temperature(body)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             resp = await client.post(
@@ -237,6 +238,9 @@ class ResponsesProvider(OpenAICompatibleProvider):
                 headers=self._build_headers(),
                 json=body,
             )
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
+                resp = await client.post(self._url, headers=self._build_headers(), json=body)
             self._handle_error(resp)
             data = resp.json()
 
@@ -306,6 +310,7 @@ class ResponsesProvider(OpenAICompatibleProvider):
             "max_output_tokens": self.config.max_tokens,
         }
         self._apply_reasoning(body, protocol="responses")
+        self._omit_remembered_temperature(body)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             resp = await client.post(
@@ -331,6 +336,10 @@ class ResponsesProvider(OpenAICompatibleProvider):
                 body["temperature"] = (
                     temperature if temperature is not None else self.config.temperature
                 )
+                self._omit_remembered_temperature(body)
+                resp = await client.post(self._url, headers=self._build_headers(), json=body)
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
                 resp = await client.post(self._url, headers=self._build_headers(), json=body)
             self._handle_error(resp)
             data = resp.json()
@@ -400,6 +409,7 @@ class ResponsesProvider(OpenAICompatibleProvider):
             "max_output_tokens": self.config.max_tokens,
         }
         self._apply_reasoning(body, protocol="responses")
+        self._omit_remembered_temperature(body)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             resp = await client.post(
@@ -417,6 +427,10 @@ class ResponsesProvider(OpenAICompatibleProvider):
                 body["temperature"] = (
                     temperature if temperature is not None else self.config.temperature
                 )
+                self._omit_remembered_temperature(body)
+                resp = await client.post(self._url, headers=self._build_headers(), json=body)
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
                 resp = await client.post(self._url, headers=self._build_headers(), json=body)
             self._handle_error(resp)
             data = resp.json()

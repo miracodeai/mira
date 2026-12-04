@@ -108,6 +108,10 @@ class LLMProvider(OpenAICompatibleProvider):
                 if resp.status_code != 400 or not self._lower_rejected_budget(body, resp.text):
                     break
                 resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+            # A budget 400 can hide a temperature rejection until the smaller body is sent.
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
+                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
             self._handle_error(resp)
             data = resp.json()
             # A caller that set its own budget asked for a short answer; only
@@ -239,6 +243,10 @@ class LLMProvider(OpenAICompatibleProvider):
                 if resp.status_code != 400 or not self._lower_rejected_budget(body, resp.text):
                     break
                 resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+            # A budget 400 can hide a temperature rejection until the smaller body is sent.
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
+                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
             self._handle_error(resp)
             data = resp.json()
             retry_body = self._budget_exhausted_retry(body, data)
@@ -350,6 +358,10 @@ class LLMProvider(OpenAICompatibleProvider):
             for _ in range(2):
                 if resp.status_code != 400 or not self._lower_rejected_budget(body, resp.text):
                     break
+                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+            # A budget 400 can hide a temperature rejection until the smaller body is sent.
+            if self._temperature_rejected(resp):
+                self._drop_rejected_temperature(body, body["model"])
                 resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
             self._handle_error(resp)
             data = resp.json()

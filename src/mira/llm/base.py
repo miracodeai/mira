@@ -377,20 +377,23 @@ class OpenAICompatibleProvider:
         self._apply_reasoning_off(body, protocol)
 
     @staticmethod
-    def _temperature_rejected(resp: httpx.Response) -> bool:
-        """True when a 400 says this model does not accept ``temperature``.
+    def _temperature_refused(text: str) -> bool:
+        """True when an error says this model does not accept ``temperature``.
 
         A bad value (out of range) is not this case: that still wants the
         parameter, just a different number. Deprecated and unsupported mean
         the field must be left out.
         """
-        if resp.status_code != 400:
-            return False
-        text = resp.text.lower()
-        if "temperature" not in text:
+        lowered = text.lower()
+        if "temperature" not in lowered:
             return False
         refused = ("deprecated", "unsupported", "not supported", "does not support")
-        return any(token in text for token in refused)
+        return any(token in lowered for token in refused)
+
+    @staticmethod
+    def _temperature_rejected(resp: httpx.Response) -> bool:
+        """True when a 400 says this model does not accept ``temperature``."""
+        return resp.status_code == 400 and OpenAICompatibleProvider._temperature_refused(resp.text)
 
     def _drop_rejected_temperature(self, body: dict, api_model: str) -> None:
         """Strip ``temperature`` after a 400 and remember the model."""

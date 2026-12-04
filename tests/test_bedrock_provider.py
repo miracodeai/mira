@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from unittest.mock import MagicMock, patch
 
@@ -404,8 +405,32 @@ class TestBedrockErrorHandling:
 
         assert mock_client.converse.call_count == 5
 
+    @pytest.mark.asyncio
+    @patch("boto3.Session")
+    async def test_deprecated_temperature_is_retried_without_it(self, mock_session_cls):
+        from mira.llm.bedrock import BedrockProvider
 
-class TestBedrockCompleteWithTools:
+        sent: list[dict] = []
+
+        def converse(**kwargs):
+            sent.append(copy.deepcopy(kwargs["inferenceConfig"]))
+            if len(sent) == 1:
+                raise Exception("ValidationException: `temperature` is deprecated for this model.")
+            return _mock_converse_response("plain text response")
+
+        mock_client = MagicMock()
+        mock_client.converse.side_effect = converse
+        mock_session = MagicMock()
+        mock_session.client.return_value = mock_client
+        mock_session_cls.return_value = mock_session
+
+        provider = BedrockProvider(_bedrock_config(reasoning_effort="off"))
+        result = await provider.complete([{"role": "user", "content": "hello"}], json_mode=False)
+
+        assert result == "plain text response"
+        assert sent[0]["temperature"] == provider.config.temperature
+        assert "temperature" not in sent[1]
+
     @pytest.mark.asyncio
     @patch("boto3.Session")
     async def test_review_tool_calling(self, mock_session_cls):

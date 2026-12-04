@@ -15,6 +15,7 @@ from tenacity import (
 
 from mira.config import LLMConfig
 from mira.exceptions import LLMError, StructuredOutputError
+from mira.llm.base import OpenAICompatibleProvider
 from mira.llm.tool_schemas import SUBMIT_REVIEW_TOOL, SUBMIT_WALKTHROUGH_TOOL
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,7 @@ class BedrockProvider:
             raise LLMError("bedrock_no_boto3") from e
 
         self.config = config
+        self._no_temperature: set[str] = set()
         session = boto3.Session(
             profile_name=config.aws_profile,
             region_name=config.region,
@@ -202,6 +204,8 @@ class BedrockProvider:
                 "thinking": {"type": "enabled", "budget_tokens": budget}
             }
             kwargs["inferenceConfig"].pop("temperature", None)
+        if model in self._no_temperature:
+            kwargs["inferenceConfig"].pop("temperature", None)
         if system:
             kwargs["system"] = system
         if tool_config:
@@ -210,11 +214,26 @@ class BedrockProvider:
         logger.debug("Bedrock request: model=%s, messages=%d", model, len(conversation))
 
         loop = asyncio.get_running_loop()
+
+        def send() -> dict:
+            return self._client.converse(**kwargs)
+
         try:
-            response = await loop.run_in_executor(None, lambda: self._client.converse(**kwargs))
+            response = await loop.run_in_executor(None, send)
         except Exception as e:
-            self._handle_api_error(e, model)
-            raise  # unreachable, but satisfies type checkers
+            refused = OpenAICompatibleProvider._temperature_refused(str(e))
+            if refused and "temperature" in kwargs["inferenceConfig"]:
+                logger.info("Model %s rejected temperature; retrying without it", model)
+                self._no_temperature.add(model)
+                kwargs["inferenceConfig"].pop("temperature", None)
+                try:
+                    response = await loop.run_in_executor(None, send)
+                except Exception as retry_error:
+                    self._handle_api_error(retry_error, model)
+                    raise
+            else:
+                self._handle_api_error(e, model)
+                raise  # unreachable, but satisfies type checkers
 
         # Track usage
         usage = response.get("usage", {})

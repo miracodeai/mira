@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -106,6 +107,38 @@ def config() -> LLMConfig:
         api_key_env="OPENAI_API_KEY",
         api_style="responses",
     )
+
+
+class TestDeprecatedTemperature:
+    @pytest.mark.asyncio
+    async def test_retries_without_temperature_when_deprecated(self, config: LLMConfig):
+        provider = ResponsesProvider(config.model_copy(update={"reasoning_effort": "off"}))
+        rejected = _mock_httpx_response(
+            {"error": {"message": "`temperature` is deprecated for this model."}},
+            400,
+        )
+        ok = _mock_httpx_response(_make_resp_text("hello", _make_resp_usage(1, 1)))
+        sent: list[dict] = []
+
+        async def post(*_args, **kwargs):
+            sent.append(copy.deepcopy(kwargs["json"]))
+            return rejected if len(sent) == 1 else ok
+
+        mock_client = AsyncMock()
+        mock_client.post = post
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("mira.llm.responses.httpx.AsyncClient", return_value=mock_client):
+            result = await provider.complete(
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                temperature=0.0,
+            )
+
+        assert result == "hello"
+        assert sent[0]["temperature"] == 0.0
+        assert "temperature" not in sent[1]
 
 
 class TestResponsesProviderInit:

@@ -1344,15 +1344,126 @@ class TestDeprecatedTemperature:
             status_code=400,
         )
 
+        client = self._client([err, err, err])
         with (
             patch("mira.llm.provider.httpx.AsyncClient") as cls,
             pytest.raises(LLMError),
         ):
-            cls.return_value = self._client([err, err, err])
+            cls.return_value = client
             await provider.complete(
                 [{"role": "user", "content": "hi"}],
                 json_mode=False,
                 temperature=0.0,
             )
 
+        assert client.sent
+        assert all(body["temperature"] == 0.0 for body in client.sent)
         assert "claude-sonnet-5-5" not in provider._no_temperature
+
+    @pytest.mark.asyncio
+    async def test_agentic_retries_without_temperature(self):
+        provider = self._provider()
+        rejected = _mock_httpx_response(
+            {"error": {"message": "`temperature` is deprecated for this model."}},
+            status_code=400,
+        )
+        ok = _mock_httpx_response(_make_response_json("kept"))
+
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            client = self._client([rejected, ok])
+            cls.return_value = client
+            result = await provider.complete_agentic(
+                [{"role": "user", "content": "hi"}],
+                tools=[self._TOOL],
+                temperature=0.0,
+            )
+
+        assert result["content"] == "kept"
+        assert client.sent[0]["temperature"] == 0.0
+        assert "temperature" not in client.sent[1]
+
+    @pytest.mark.asyncio
+    async def test_reasoning_rejection_then_temperature_rejection(self):
+        provider = LLMProvider(LLMConfig(model="claude-sonnet-5-5", reasoning_effort="high"))
+        reasoning = _mock_httpx_response(
+            {"error": {"message": "reasoning_effort: Invalid option"}},
+            status_code=400,
+        )
+        temperature = _mock_httpx_response(
+            {"error": {"message": "`temperature` is deprecated for this model."}},
+            status_code=400,
+        )
+        ok = _mock_httpx_response(_make_response_json("summary"))
+
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            client = self._client([reasoning, temperature, ok])
+            cls.return_value = client
+            result = await provider.complete(
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                temperature=0.0,
+            )
+
+        assert result == "summary"
+        assert "reasoning_effort" in client.sent[0]
+        assert "temperature" not in client.sent[0]
+        assert client.sent[1]["temperature"] == 0.0
+        assert "reasoning_effort" not in client.sent[1]
+        assert "temperature" not in client.sent[2]
+        assert "reasoning_effort" not in client.sent[2]
+
+    @pytest.mark.asyncio
+    async def test_remembered_model_stays_omitted_after_reasoning_rejection(self):
+        provider = LLMProvider(LLMConfig(model="claude-sonnet-5-5", reasoning_effort="high"))
+        provider._no_temperature.add("claude-sonnet-5-5")
+        reasoning = _mock_httpx_response(
+            {"error": {"message": "reasoning_effort: Invalid option"}},
+            status_code=400,
+        )
+        ok = _mock_httpx_response(_make_response_json("summary"))
+
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            client = self._client([reasoning, ok])
+            cls.return_value = client
+            await provider.complete(
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                temperature=0.0,
+            )
+
+        assert "temperature" not in client.sent[0]
+        assert "temperature" not in client.sent[1]
+        assert "reasoning_effort" not in client.sent[1]
+
+    @pytest.mark.asyncio
+    async def test_budget_rejection_then_temperature_rejection(self):
+        provider = self._provider()
+        budget = _mock_httpx_response(
+            {
+                "error": {
+                    "message": "max_tokens is too large, supports at most 8192 completion tokens"
+                }
+            },
+            status_code=400,
+        )
+        temperature = _mock_httpx_response(
+            {"error": {"message": "`temperature` is deprecated for this model."}},
+            status_code=400,
+        )
+        ok = _mock_httpx_response(_make_response_json("summary"))
+
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            client = self._client([budget, temperature, ok])
+            cls.return_value = client
+            result = await provider.complete(
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                temperature=0.0,
+            )
+
+        assert result == "summary"
+        assert client.sent[0]["temperature"] == 0.0
+        assert client.sent[1]["temperature"] == 0.0
+        assert client.sent[1]["max_tokens"] == 8192
+        assert "temperature" not in client.sent[2]
+        assert client.sent[2]["max_tokens"] == 8192
