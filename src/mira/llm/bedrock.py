@@ -50,7 +50,8 @@ def _openai_tool_to_bedrock(tool: dict) -> dict:
 def _messages_to_bedrock(messages: list[dict]) -> tuple[list[dict] | None, list[dict]]:
     """Convert OpenAI-style messages to Bedrock Converse format.
 
-    Returns (system_prompts, conversation_messages).
+    Returns (system_prompts, conversation_messages). Consecutive messages
+    with the same role are merged into one.
     """
     system: list[dict] = []
     conversation: list[dict] = []
@@ -106,7 +107,16 @@ def _messages_to_bedrock(messages: list[dict]) -> tuple[list[dict] | None, list[
                 }
             )
 
-    return system or None, conversation
+    # Converse rejects two messages in a row from one role, and wants every
+    # toolResult for an assistant turn in the single user message after it.
+    merged: list[dict] = []
+    for entry in conversation:
+        if merged and merged[-1]["role"] == entry["role"]:
+            merged[-1]["content"].extend(entry["content"])
+        else:
+            merged.append(entry)
+
+    return system or None, merged
 
 
 class BedrockProvider:
