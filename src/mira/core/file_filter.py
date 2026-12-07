@@ -55,6 +55,39 @@ def _matches_any_pattern(path: str, patterns: list[str]) -> bool:
     )
 
 
+# Files agents read as instructions. Never treated as docs, wherever they sit.
+_AGENT_FILE_NAMES = frozenset(
+    {"agents.md", "claude.md", "gemini.md", "skill.md", "copilot-instructions.md"}
+)
+_AGENT_DIRS = frozenset(
+    {".claude", ".github", ".agents", ".codex", ".cursor", ".gemini", ".windsurf"}
+)
+
+
+def is_agent_instruction_path(path: str) -> bool:
+    """True for files coding agents follow as instructions (always reviewed)."""
+    parts = path.replace("\\", "/").strip("/").split("/")
+    if parts and parts[-1].lower() in _AGENT_FILE_NAMES:
+        return True
+    return any(part.lower() in _AGENT_DIRS for part in parts[:-1])
+
+
+def is_docs_path(path: str) -> bool:
+    """True for documentation Mira skips: `*.md` or under top-level `docs/`
+    (both case-insensitive, so `README.MD` and `Docs/` count).
+
+    Agent-instruction files are never docs (see is_agent_instruction_path).
+    """
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    p = p.lstrip("/")
+    if not p or p.endswith("/") or is_agent_instruction_path(p):
+        return False
+    lower = p.lower()
+    return lower.endswith(".md") or lower.startswith("docs/")
+
+
 def _sort_priority(file_diff: FileDiff) -> tuple[int, int]:
     """Sort key: modified files first, then by size (larger first)."""
     type_order = {
@@ -79,6 +112,8 @@ def filter_files(files: list[FileDiff], config: FilterConfig) -> list[FileDiff]:
         if config.exclude_deleted and f.change_type == FileChangeType.DELETED:
             continue
         if _matches_any_pattern(f.path, config.exclude_patterns):
+            continue
+        if config.skip_docs and is_docs_path(f.path):
             continue
         if _is_generated(f):
             continue

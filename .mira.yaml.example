@@ -109,6 +109,9 @@ filter:
   #   org/mobile: ["develop", "release/*"]
   # Skip deleted files
   exclude_deleted: true
+  # Skip docs (*.md, docs/**); docs-only PRs get no review. Agent files
+  # (AGENTS.md, CLAUDE.md, SKILL.md, .claude/, .github/) are always reviewed.
+  skip_docs: true
   # Maximum number of files to review
   max_files: 50
 

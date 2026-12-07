@@ -188,6 +188,12 @@ class FilterConfig(BaseModel):
         ]
     )
     exclude_deleted: bool = True
+    # Skip documentation: any `*.md` file and anything under a top-level
+    # `docs/` directory. Agent-instruction files (AGENTS.md, CLAUDE.md,
+    # SKILL.md, anything under .claude/, .github/, ...) are always reviewed:
+    # agents act on them, so they are code. Matches the runner merge gate's
+    # docs-only rule, which merges docs-only PRs without a Mira score.
+    skip_docs: bool = True
     max_files: int = 50
     # Only auto-review PRs whose author (payload `sender.login` /
     # `user.username`) is in this list. Empty list = review all (default).

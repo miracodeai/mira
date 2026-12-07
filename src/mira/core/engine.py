@@ -19,7 +19,7 @@ from mira.core.chunker import chunk_files
 from mira.core.context import expand_context
 from mira.core.diff_parser import parse_diff
 from mira.core.ensemble import merge_ensemble_runs
-from mira.core.file_filter import filter_files
+from mira.core.file_filter import filter_files, is_docs_path
 from mira.core.noise_filter import drop_already_posted, filter_noise
 from mira.core.passes import (
     agentic_review_loop,
@@ -969,6 +969,18 @@ class ReviewEngine:
         _lines_changed = sum(
             1 for line in diff_text.splitlines() if line.startswith("+") or line.startswith("-")
         )
+
+        # Docs-only PR: nothing to review, so post nothing (no placeholder,
+        # no walkthrough, no score). The check run still finishes green, and
+        # the runner merge gate merges docs-only PRs without a Mira score.
+        if self.config.filter.skip_docs:
+            all_files = parse_diff(diff_text).files
+            if all_files and all(is_docs_path(f.path) for f in all_files):
+                logger.info("Skipping docs-only PR %s", pr_info.url)
+                return ReviewResult(
+                    summary="Docs-only change; not reviewed.",
+                    skipped_reason="Docs-only change",
+                )
 
         placeholder_id: int | None = None
         if not self.dry_run:

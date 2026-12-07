@@ -597,9 +597,9 @@ class TestReviewEngine:
             "@@ -0,0 +1,1 @@\n" + big_hunk
         )
         readme = (
-            "diff --git a/README.md b/README.md\n"
+            "diff --git a/notes.txt b/notes.txt\n"
             "new file mode 100644\n"
-            "--- /dev/null\n+++ b/README.md\n"
+            "--- /dev/null\n+++ b/notes.txt\n"
             "@@ -0,0 +1,1 @@\n" + big_hunk
         )
         big_diff = sensitive + readme
@@ -613,10 +613,10 @@ class TestReviewEngine:
         result = await engine.review_diff(big_diff)
 
         # The auth file is sensitive → priority-ranked first → reviewed.
-        # The README is low-priority → skipped.
+        # The notes file is low-priority → skipped.
         assert result.reviewed_files == 1
         assert "src/auth/jwt.py" in result.reviewed_paths
-        assert "README.md" in result.skipped_paths
+        assert "notes.txt" in result.skipped_paths
 
     @pytest.mark.asyncio
     async def test_include_summary_false(self, mock_llm: LLMProvider, sample_diff_text: str):
@@ -1096,6 +1096,55 @@ class TestReviewEngine:
         update_bodies = [c[0][2] for c in mock_provider.update_comment.call_args_list]
         assert any("All files matched exclusion rules" in b for b in update_bodies)
         assert not any("Reviewing this PR" in b for b in update_bodies)
+
+    @pytest.mark.asyncio
+    async def test_docs_only_pr_posts_nothing(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock
+    ):
+        """A docs-only PR gets no placeholder, walkthrough, review or score."""
+        mock_provider.get_pr_diff.return_value = (
+            "diff --git a/docs/runbook.md b/docs/runbook.md\n"
+            "--- a/docs/runbook.md\n"
+            "+++ b/docs/runbook.md\n"
+            "@@ -1,1 +1,2 @@\n"
+            " line\n"
+            "+new\n"
+            "diff --git a/README.md b/README.md\n"
+            "--- a/README.md\n"
+            "+++ b/README.md\n"
+            "@@ -1,1 +1,2 @@\n"
+            " line\n"
+            "+new\n"
+        )
+
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+        result = await engine.review_pr("https://github.com/test/repo/pull/1")
+
+        assert result.skipped_reason == "Docs-only change"
+        assert result.score_block("a" * 40).endswith("score=none -->")
+        mock_provider.post_comment.assert_not_called()
+        mock_provider.update_comment.assert_not_called()
+        mock_provider.post_review.assert_not_called()
+        mock_llm.complete.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_agent_file_pr_is_still_reviewed(
+        self, mock_llm: LLMProvider, mock_provider: AsyncMock
+    ):
+        """AGENTS.md is agent instructions, not docs: the PR is not skipped."""
+        mock_provider.get_pr_diff.return_value = (
+            "diff --git a/AGENTS.md b/AGENTS.md\n"
+            "--- a/AGENTS.md\n"
+            "+++ b/AGENTS.md\n"
+            "@@ -1,1 +1,2 @@\n"
+            " line\n"
+            "+new\n"
+        )
+
+        engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+        result = await engine.review_pr("https://github.com/test/repo/pull/1")
+
+        assert result.skipped_reason != "Docs-only change"
 
     @pytest.mark.asyncio
     async def test_walkthrough_upsert_failure_does_not_block_review(

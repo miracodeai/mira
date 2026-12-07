@@ -112,3 +112,36 @@ class TestGitlinkFilter:
         hunk = HunkInfo(1, 2, 1, 2, "@@ -1,2 +1,2 @@\n+# Subproject commit notes\n+x = 1")
         files = [_make_file("notes.py", hunks=[hunk])]
         assert len(filter_files(files, FilterConfig())) == 1
+
+
+class TestDocsFilter:
+    def test_skips_markdown_and_docs_dir(self):
+        files = [
+            _make_file("README.md"),
+            _make_file("apps/web/CHANGELOG.MD"),
+            _make_file("docs/runbooks/rotate.md"),
+            _make_file("docs/ops/baseline/dev.json"),
+            _make_file("Docs/api/notes.txt"),
+            _make_file("src/app.py"),
+        ]
+        assert [f.path for f in filter_files(files, FilterConfig())] == ["src/app.py"]
+
+    def test_keeps_agent_instruction_files(self):
+        paths = [
+            "AGENTS.md",
+            "apps/web/CLAUDE.md",
+            ".claude/skills/ship/SKILL.md",
+            ".github/pull_request_template.md",
+            ".github/copilot-instructions.md",
+            "docs/.claude/notes.md",
+        ]
+        kept = [f.path for f in filter_files([_make_file(p) for p in paths], FilterConfig())]
+        assert sorted(kept) == sorted(paths)
+
+    def test_nested_docs_dir_is_not_docs(self):
+        files = [_make_file("apps/web/docs/page.tsx")]
+        assert len(filter_files(files, FilterConfig())) == 1
+
+    def test_skip_docs_off_reviews_docs(self):
+        files = [_make_file("README.md"), _make_file("docs/a.txt")]
+        assert len(filter_files(files, FilterConfig(skip_docs=False))) == 2
