@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import logging
 import os
 import re
+import weakref
 from typing import ClassVar, Protocol, runtime_checkable
 
 import httpx
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import RetryCallState, retry, retry_if_exception, stop_after_attempt
+from tenacity.wait import wait_random_exponential
 
 from mira.config import LLMConfig
-from mira.exceptions import LLMError, NonRetriableLLMError, StructuredOutputError
+from mira.exceptions import (
+    LLMError,
+    NonRetriableLLMError,
+    QuotaExhaustedError,
+    RateLimitedError,
+    StructuredOutputError,
+)
 from mira.llm import provider_profiles as profiles
 from mira.llm.tool_schemas import SUBMIT_REVIEW_TOOL, SUBMIT_WALKTHROUGH_TOOL
 
@@ -116,12 +126,76 @@ def _strip_model_prefix(model: str, base_url: str) -> str:
 
 def _retriable(exception: BaseException) -> bool:
     """Return True for transient errors; False for 4xx and semantic failures."""
-    if isinstance(exception, (NonRetriableLLMError, StructuredOutputError)):
+    if isinstance(exception, (NonRetriableLLMError, StructuredOutputError, QuotaExhaustedError)):
         return False
     return isinstance(
         exception,
         (httpx.TimeoutException, httpx.NetworkError, LLMError),
     )
+
+
+# Longest Retry-After Mira will sleep for before retrying a 429. On purpose
+# this can exceed ``retry_max_wait``: retrying before the provider's own hint
+# only spends another call on a certain 429. A non-numeric (HTTP-date)
+# Retry-After is ignored and the jittered backoff applies.
+MAX_RETRY_AFTER_SECONDS = 120.0
+
+# Quota (not rate) exhaustion in a 429 body: z.ai code 1310 "Weekly/Monthly
+# Limit Exhausted", OpenAI "insufficient_quota". "Rate limit exhausted" is how
+# some providers word a transient 429, so it stays retriable.
+_QUOTA_EXHAUSTED_RE = re.compile(
+    r'"code"\s*:\s*"?1310\b|insufficient_quota|(?<!rate )limit exhausted', re.IGNORECASE
+)
+
+
+def _retry_after_seconds(resp: httpx.Response) -> float | None:
+    """Seconds from a numeric Retry-After header, if any."""
+    raw = (resp.headers.get("retry-after") or "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+class _RetryWait:
+    """Jittered exponential backoff; a 429's Retry-After overrides it.
+
+    Jitter keeps concurrent calls that were rate limited together from
+    retrying together and tripping the limit again.
+    """
+
+    def __init__(self, min_wait: float, max_wait: float) -> None:
+        self._backoff = wait_random_exponential(multiplier=1, min=min_wait, max=max_wait)
+
+    def __call__(self, retry_state: RetryCallState) -> float:
+        exc = retry_state.outcome.exception() if retry_state.outcome else None
+        if isinstance(exc, RateLimitedError):
+            after = exc.details.get("retry_after")
+            if isinstance(after, (int, float)) and after > 0:
+                return min(float(after), MAX_RETRY_AFTER_SECONDS)
+        return self._backoff(retry_state)
+
+
+# Per event loop: account key -> semaphore. Module-level so every provider
+# instance (rebuilt per request) shares one gate per account. The account is
+# (base_url, api_key_env): the env var's name, so two accounts behind one name
+# share a cap. max_concurrency is deployment-only (a repo's .mira.yaml cannot
+# set it); the first value seen for an account sets its cap until restart, so
+# a config reload does not resize it. Mira runs reviews on one event loop, so the dict needs no
+# lock.
+_account_gates: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Semaphore]
+] = weakref.WeakKeyDictionary()
+
+
+def _account_gate(key: tuple[str, str], limit: int) -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    gates = _account_gates.setdefault(loop, {})
+    gate = gates.get(key)
+    if gate is None:
+        gate = gates[key] = asyncio.Semaphore(limit)
+    return gate
 
 
 # Output budget for the one retry after a response was cut off at ``max_tokens``
@@ -187,18 +261,29 @@ class OpenAICompatibleProvider:
         # (max_retries, retry_min_wait, retry_max_wait) at instance time.
         self._retry = retry(
             stop=stop_after_attempt(config.max_retries),
-            wait=wait_exponential(
-                multiplier=1,
-                min=config.retry_min_wait,
-                max=config.retry_max_wait,
-            ),
+            wait=_RetryWait(config.retry_min_wait, config.retry_max_wait),
             retry=retry_if_exception(_retriable),
             reraise=True,
         )
-        # Decorate the concrete subclass methods with retry logic.
-        self._call_llm = self._retry(self._call_llm)
-        self._call_llm_with_tools = self._retry(self._call_llm_with_tools)
-        self._call_llm_agentic = self._retry(self._call_llm_agentic)
+        # Decorate the concrete subclass methods with retry logic. The account
+        # gate sits inside the retry, so a backoff sleep holds no slot.
+        self._call_llm = self._retry(self._gated(self._call_llm))
+        self._call_llm_with_tools = self._retry(self._gated(self._call_llm_with_tools))
+        self._call_llm_agentic = self._retry(self._gated(self._call_llm_agentic))
+
+    def _gated(self, fn):  # noqa: ANN001, ANN202 - wraps the bound call methods
+        """Hold one of the account's ``max_concurrency`` slots around each request."""
+        limit = getattr(self.config, "max_concurrency", None)
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            return fn
+        key = (str(self.config.base_url or ""), str(self.config.api_key_env or ""))
+
+        @functools.wraps(fn)
+        async def gated(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            async with _account_gate(key, limit):
+                return await fn(*args, **kwargs)
+
+        return gated
 
     # ── Shared helpers ─────────────────────────────────────────────
 
@@ -468,8 +553,15 @@ class OpenAICompatibleProvider:
     @staticmethod
     def _handle_error(resp: httpx.Response) -> None:
         """Raise LLMError or NonRetriableLLMError on non-200 responses."""
+        if resp.status_code == 429:
+            body = resp.text
+            if _QUOTA_EXHAUSTED_RE.search(body or ""):
+                raise QuotaExhaustedError("quota_exhausted", status=429, body=body)
+            raise RateLimitedError(
+                "rate_limited", status=429, body=body, retry_after=_retry_after_seconds(resp)
+            )
         if resp.status_code != 200:
-            if 400 <= resp.status_code < 500 and resp.status_code != 429:
+            if 400 <= resp.status_code < 500:
                 raise NonRetriableLLMError("api_error", status=resp.status_code, body=resp.text)
             raise LLMError("api_error", status=resp.status_code, body=resp.text)
 

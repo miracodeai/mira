@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -166,13 +167,23 @@ def validate_tool_arguments(raw: str, *, provider: str, model: str) -> str:
     return raw
 
 
-def parse_llm_response(raw_text: str, *, salvage: bool = False) -> LLMReviewResponse:
+def parse_llm_response(
+    raw_text: str,
+    *,
+    salvage: bool = False,
+    infer_path: Callable[[dict], str | None] | None = None,
+    all_or_nothing: bool = False,
+) -> LLMReviewResponse:
     """Parse raw LLM text output into a validated LLMReviewResponse.
 
     With ``salvage=True`` (last resort, after a fallback review also failed),
     comments that fail validation (e.g. a weaker model omitting ``path``) are
     dropped one by one instead of failing the whole chunk. If comments were
     present and none validate, it still raises ``ResponseParseError``.
+    ``infer_path`` fills a comment's missing ``path`` (e.g. the chunk's only
+    file) before it is validated, so such a comment is kept, not dropped.
+    With ``all_or_nothing`` the salvage only succeeds when every comment
+    survives (used before spending another LLM call on the chunk).
     """
     cleaned = strip_think_blocks(raw_text)
     cleaned = strip_code_fences(cleaned)
@@ -193,24 +204,35 @@ def parse_llm_response(raw_text: str, *, salvage: bool = False) -> LLMReviewResp
         return LLMReviewResponse.model_validate(data)
     except Exception as e:
         if salvage:
-            salvaged = _salvage_review_response(data)
+            salvaged = _salvage_review_response(data, infer_path, all_or_nothing)
             if salvaged is not None:
                 return salvaged
         raise ResponseParseError(f"LLM response validation failed: {e}") from e
 
 
-def _salvage_review_response(data: dict) -> LLMReviewResponse | None:
+def _salvage_review_response(
+    data: dict,
+    infer_path: Callable[[dict], str | None] | None = None,
+    all_or_nothing: bool = False,
+) -> LLMReviewResponse | None:
     """Keep the comments that validate; return None if nothing usable remains."""
     raw_comments = data.get("comments")
     if not isinstance(raw_comments, list) or not raw_comments:
         return None
     good: list[LLMComment] = []
     for item in raw_comments:
+        if infer_path is not None and isinstance(item, dict) and not item.get("path"):
+            try:
+                inferred = infer_path(item)
+            except Exception:  # noqa: BLE001 - inference is best effort
+                inferred = None
+            if inferred:
+                item = {**item, "path": inferred}
         try:
             good.append(LLMComment.model_validate(item))
         except Exception:
             continue
-    if not good:
+    if not good or (all_or_nothing and len(good) < len(raw_comments)):
         return None
     logger.warning(
         "Salvaged %d of %d review comments; dropped %d that failed validation",

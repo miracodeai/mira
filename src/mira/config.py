@@ -88,6 +88,11 @@ class LLMConfig(BaseModel):
     request_timeout: int = Field(default=120, ge=1)
     retry_min_wait: int = Field(default=2, ge=0)
     retry_max_wait: int = Field(default=30, ge=0)
+    # Most requests in flight at once per API account (base_url + key), across
+    # every review in the process. Rate-limited endpoints (z.ai answers 429
+    # code 1302 to bursts) need this low; one review fires walkthrough, chunk,
+    # security, overlap and thread calls together. None = no limit.
+    max_concurrency: int | None = Field(default=4, ge=1)
     # Send Anthropic prompt-cache breakpoints when the endpoint's provider
     # profile supports them (OpenRouter) and the model is anthropic/*.
     prompt_caching: bool = True
@@ -497,6 +502,8 @@ _DEPLOYMENT_ONLY_LLM_KEYS = frozenset(
         "provider",
         "base_url",
         "api_key_env",
+        # the account-wide burst cap: a repo must not lift or remove it
+        "max_concurrency",
         "codex_command",
         "codex_home",
         "codex_sandbox",

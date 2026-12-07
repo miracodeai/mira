@@ -60,6 +60,17 @@ class NonRetriableLLMError(LLMError):
     """LLM client error (4xx) that should not be retried."""
 
 
+class RateLimitedError(LLMError):
+    """HTTP 429 from the provider: too many requests right now. Retried with
+    backoff (honouring Retry-After, kept in ``details["retry_after"]``)."""
+
+
+class QuotaExhaustedError(LLMError):
+    """HTTP 429 that says the account's usage quota is used up (e.g. z.ai code
+    1310). Never retried on the same model: it will not succeed until the quota
+    resets. The configured fallback model may still have its own quota."""
+
+
 class StructuredOutputError(LLMError):
     """A successful LLM response that lacked the required structured tool call.
 

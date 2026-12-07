@@ -530,9 +530,11 @@ async def test_unparseable_agentic_output_falls_back_to_single_review(monkeypatc
     llm = _ParseFailLLM(_GOOD_RESPONSE)
     engine = _engine(llm)
     engine._agentic_source_fetcher = _FakeFetcher()
-    engine._agentic_repo_tree = ["src/a.py"]
+    engine._agentic_repo_tree = ["src/a.py", "src/b.py"]
 
-    result = await engine.review_diff(_diff("src/a.py"))
+    # Two files: the path-less comment can't be pinned to one, so the local
+    # repair fails and the chunk falls back to a single review call.
+    result = await engine.review_diff(_diff("src/a.py", "src/b.py"))
 
     assert result.failed_chunks == []
     assert llm.review_calls == 1
@@ -576,9 +578,42 @@ async def test_chunk_still_fails_when_fallback_and_salvage_both_fail(monkeypatch
     )
     engine = _engine(llm)
     engine._agentic_source_fetcher = _FakeFetcher()
+    engine._agentic_repo_tree = ["src/a.py", "src/b.py"]
+
+    result = await engine.review_diff(_diff("src/a.py", "src/b.py"))
+
+    assert len(result.failed_chunks) == 1
+    assert llm.review_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_path_on_one_file_chunk_is_repaired_without_another_call(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+    llm = _ParseFailLLM(_GOOD_RESPONSE)
+    engine = _engine(llm)
+    engine._agentic_source_fetcher = _FakeFetcher()
     engine._agentic_repo_tree = ["src/a.py"]
 
     result = await engine.review_diff(_diff("src/a.py"))
 
+    assert result.failed_chunks == []
+    assert llm.review_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_fallback_reports_rate_limit(monkeypatch, tmp_path):
+    from mira.core.engine import RATE_LIMITED_REASON
+    from mira.exceptions import RateLimitedError
+
+    monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+    llm = _ParseFailLLM(RateLimitedError("rate_limited", status=429, body="{}"))
+    engine = _engine(llm)
+    engine._agentic_source_fetcher = _FakeFetcher()
+    engine._agentic_repo_tree = ["src/a.py", "src/b.py"]
+
+    result = await engine.review_diff(_diff("src/a.py", "src/b.py"))
+
     assert len(result.failed_chunks) == 1
-    assert llm.review_calls == 1
+    assert result.failed_chunks[0].reason == RATE_LIMITED_REASON

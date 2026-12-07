@@ -37,6 +37,14 @@ LLM_ERROR_MESSAGES: dict[str, ErrorMessage] = {
         full="LLM API error {status}: {body}",
         safe="LLM API error {status}",
     ),
+    "rate_limited": ErrorMessage(
+        full="LLM API rate limited (429): {body}",
+        safe="LLM provider rate limit reached",
+    ),
+    "quota_exhausted": ErrorMessage(
+        full="LLM API usage quota exhausted (429): {body}",
+        safe="LLM provider usage quota exhausted",
+    ),
     "no_tool_call": ErrorMessage(
         full="Model returned neither tool call nor content ({detail})",
         safe="Model returned neither tool call nor content",

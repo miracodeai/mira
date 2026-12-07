@@ -37,7 +37,13 @@ from mira.core.threads import (
     thread_severity,
     thread_title,
 )
-from mira.exceptions import MiraError, ResponseParseError, StructuredOutputError
+from mira.exceptions import (
+    MiraError,
+    QuotaExhaustedError,
+    RateLimitedError,
+    ResponseParseError,
+    StructuredOutputError,
+)
 from mira.index.context import SourceFetcher, build_code_context
 from mira.index.manifests import _is_lockfile_path, is_manifest
 from mira.index.store import IndexStore
@@ -105,6 +111,64 @@ def _response_excerpt(text: object, limit: int = 300) -> str:
     value = text if isinstance(text, str) else str(text or "")
     excerpt = " ".join(value.split())
     return excerpt[:limit] + ("…" if len(excerpt) > limit else "")
+
+
+RATE_LIMITED_REASON = "rate limited by the LLM provider"
+QUOTA_EXHAUSTED_REASON = "LLM provider usage quota exhausted"
+_QUOTA_TEXT_RE = re.compile(
+    r'quota exhausted|(?<!rate )limit exhausted|"code"\s*:\s*"?1310\b', re.IGNORECASE
+)
+# Not a bare "rate limit": PR text echoed in an error could contain that.
+_RATE_TEXT_RE = re.compile(
+    r"error 429\b|\(429\)|rate limit(?:ed| reached| exceeded| exhausted)", re.IGNORECASE
+)
+
+
+def _llm_limit_reason(errors: list[BaseException | str]) -> str | None:
+    """A chunk-failure reason when an LLM error was a rate limit or used-up
+    quota (quota wins), else None. Walks exception causes; matches text for
+    errors that only survive as strings (the agentic loop's)."""
+    rate = False
+    for err in errors:
+        texts: list[str] = []
+        if isinstance(err, BaseException):
+            seen: set[int] = set()
+            cur: BaseException | None = err
+            while cur is not None and id(cur) not in seen:
+                seen.add(id(cur))
+                if isinstance(cur, QuotaExhaustedError):
+                    return QUOTA_EXHAUSTED_REASON
+                if isinstance(cur, RateLimitedError):
+                    rate = True
+                texts.append(str(cur))
+                cur = cur.__cause__ or cur.__context__
+        else:
+            texts.append(str(err))
+        for text in texts:
+            if _QUOTA_TEXT_RE.search(text):
+                return QUOTA_EXHAUSTED_REASON
+            if _RATE_TEXT_RE.search(text):
+                rate = True
+    return RATE_LIMITED_REASON if rate else None
+
+
+def _infer_comment_path(item: dict, files: list[FileDiff]) -> str | None:
+    """Best guess at the file a review comment that omitted `path` is about.
+
+    The chunk's only file; else the one file whose diff contains the comment's
+    quoted ``existing_code``. None when it can't be pinned to one file.
+    """
+    if len(files) == 1:
+        return files[0].path
+    quoted = str(item.get("existing_code") or "").strip()
+    if not quoted:
+        return None
+    lines = [ln.strip() for ln in quoted.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    needle = lines[0]
+    matches = [f.path for f in files if any(needle in hunk.content for hunk in f.hunks)]
+    return matches[0] if len(matches) == 1 else None
 
 
 @dataclass
@@ -2018,10 +2082,20 @@ class ReviewEngine:
                         team_conventions=team_conventions,
                     )
 
+                    # LLM errors seen on this chunk, so a failure caused by a
+                    # rate limit or used-up quota says so instead of blaming
+                    # the response format.
+                    llm_errors: list[BaseException | str] = []
+
                     def _parse(
-                        raw: str, salvage: bool = False
+                        raw: str, salvage: bool = False, all_or_nothing: bool = False
                     ) -> tuple[list[ReviewComment], list[KeyIssue], str]:
-                        parsed = parse_llm_response(raw, salvage=salvage)
+                        parsed = parse_llm_response(
+                            raw,
+                            salvage=salvage,
+                            infer_path=lambda item: _infer_comment_path(item, chunk.files),
+                            all_or_nothing=all_or_nothing,
+                        )
                         return (
                             convert_to_review_comments(
                                 parsed,
@@ -2066,6 +2140,7 @@ class ReviewEngine:
                                 }
                             )
                             if not raw_response and loop_result.error:
+                                llm_errors.append(loop_result.error)
                                 logger.warning(
                                     "Chunk %d/%d agentic review failed: %s",
                                     idx + 1,
@@ -2089,6 +2164,7 @@ class ReviewEngine:
                         try:
                             return await self.llm.review(messages) or ""
                         except Exception as fb_exc:  # noqa: BLE001
+                            llm_errors.append(fb_exc)
                             logger.warning(
                                 "Chunk %d/%d fallback review failed: %s",
                                 idx + 1,
@@ -2114,7 +2190,7 @@ class ReviewEngine:
                             failure=_chunk_failure(
                                 idx,
                                 chunk,
-                                "structured output failed",
+                                _llm_limit_reason(llm_errors) or "structured output failed",
                                 hops=hops,
                             )
                         )
@@ -2131,7 +2207,17 @@ class ReviewEngine:
                             excerpt,
                         )
                         parsed_ok = False
-                        if not fallback_tried:
+                        # Repair locally first (e.g. a comment that only lacks
+                        # `path` on a one-file chunk): another LLM call costs
+                        # quota and, on a rate-limited endpoint, often fails.
+                        try:
+                            comments, key_issues, summary_text = _parse(
+                                raw_response, salvage=True, all_or_nothing=True
+                            )
+                            parsed_ok = True
+                        except ResponseParseError:
+                            pass
+                        if not parsed_ok and not fallback_tried:
                             fallback_tried = True
                             fb_raw = await _single_review_fallback("failed to parse")
                             if fb_raw:
@@ -2159,7 +2245,7 @@ class ReviewEngine:
                                 failure=_chunk_failure(
                                     idx,
                                     chunk,
-                                    "response parse error",
+                                    _llm_limit_reason(llm_errors) or "response parse error",
                                     hops=hops,
                                     excerpt=raw_response,
                                 )
@@ -2248,7 +2334,7 @@ class ReviewEngine:
                         failure=_chunk_failure(
                             idx,
                             chunk,
-                            f"review failed ({type(exc).__name__})",
+                            _llm_limit_reason([exc]) or f"review failed ({type(exc).__name__})",
                             hops=hops,
                             excerpt=raw_response or str(exc),
                         )

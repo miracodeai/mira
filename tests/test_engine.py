@@ -3997,3 +3997,61 @@ class TestOpenThreadKeyIssues:
             is_outdated=True,
         )
         assert _with_open_thread_issues([], [outdated]) == []
+
+
+class TestLlmLimitReason:
+    def test_quota_beats_rate(self):
+        from mira.core.engine import (
+            QUOTA_EXHAUSTED_REASON,
+            _llm_limit_reason,
+        )
+        from mira.exceptions import QuotaExhaustedError, RateLimitedError
+
+        errs = [
+            RateLimitedError("rate_limited", status=429, body=""),
+            QuotaExhaustedError("quota_exhausted", status=429, body=""),
+        ]
+        assert _llm_limit_reason(errs) == QUOTA_EXHAUSTED_REASON
+
+    def test_wrapped_and_string_errors(self):
+        from mira.core.engine import RATE_LIMITED_REASON, _llm_limit_reason
+        from mira.exceptions import LLMError, RateLimitedError
+
+        try:
+            try:
+                raise RateLimitedError("rate_limited", status=429, body="")
+            except RateLimitedError as inner:
+                raise LLMError("tool_call_failed", model="m", error=inner) from inner
+        except LLMError as outer:
+            assert _llm_limit_reason([outer]) == RATE_LIMITED_REASON
+        assert _llm_limit_reason(["LLMError: LLM API error 429: {...}"]) == RATE_LIMITED_REASON
+        assert _llm_limit_reason(["parse failed at line 1310"]) is None
+        assert _llm_limit_reason([ValueError("boom")]) is None
+
+
+class TestInferCommentPath:
+    def test_single_file(self):
+        from mira.core.engine import _infer_comment_path
+
+        files = [FileDiff(path="a.py", change_type=FileChangeType.MODIFIED, hunks=[])]
+        assert _infer_comment_path({}, files) == "a.py"
+
+    def test_unique_existing_code_match(self):
+        from mira.core.engine import _infer_comment_path
+        from mira.models import HunkInfo
+
+        files = [
+            FileDiff(
+                path="a.py",
+                change_type=FileChangeType.MODIFIED,
+                hunks=[HunkInfo(1, 1, 1, 1, "+x = compute()")],
+            ),
+            FileDiff(
+                path="b.py",
+                change_type=FileChangeType.MODIFIED,
+                hunks=[HunkInfo(1, 1, 1, 1, "+y = 2")],
+            ),
+        ]
+        assert _infer_comment_path({"existing_code": "x = compute()"}, files) == "a.py"
+        assert _infer_comment_path({"existing_code": "nope"}, files) is None
+        assert _infer_comment_path({}, files) is None
