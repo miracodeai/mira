@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,9 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader
 
 from mira.config import load_config
+from mira.core.diff_parser import parse_diff
 from mira.core.engine import ReviewEngine
+from mira.core.file_filter import is_docs_path
 from mira.core.review_status import tracker as review_tracker
 from mira.dashboard.models_config import llm_config_for
 from mira.index.store import IndexStore
@@ -49,6 +52,28 @@ PAUSE_LABEL = "mira-paused"
 _PAUSE_KEYWORDS = {"pause"}
 
 _RESUME_KEYWORDS = {"resume"}
+
+
+# A review or score request phrased as free text (the runner's
+# "@mira please review this head ... Confidence: N/5" asks, or any comment
+# carrying an automation marker) classifies as "ask". On a docs-only PR that
+# would buy a paid answer about a diff Mira skips by design (filter.skip_docs),
+# so such asks are dropped there. Human questions on docs PRs still answer.
+_REVIEW_REQUEST_RE = re.compile(
+    r"<!--|confidence:\s*n/5|\b(?:review|score|re-?review)\s+(?:this|the)\s+head\b",
+    re.IGNORECASE,
+)
+
+
+def is_review_request(text: str) -> bool:
+    """True when a free-form comment asks for a review or a score."""
+    return bool(_REVIEW_REQUEST_RE.search(text or ""))
+
+
+def is_docs_only_diff(diff_text: str) -> bool:
+    """True when every file in the diff is documentation Mira skips."""
+    files = parse_diff(diff_text).files
+    return bool(files) and all(is_docs_path(f.path) for f in files)
 
 
 def classify_command(text: str, names: list[str], *, inline: bool = False) -> str:
@@ -360,6 +385,9 @@ async def run_pr_command(
     else:
         pr_info = await provider.get_pr_info(pr_url)
         diff_text = await provider.get_pr_diff(pr_info)
+        if config.filter.skip_docs and is_review_request(question) and is_docs_only_diff(diff_text):
+            logger.info("Skipping review request on docs-only PR %s", pr_url)
+            return
         messages = build_conversation_prompt(
             question=question,
             diff_text=diff_text,

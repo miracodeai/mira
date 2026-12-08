@@ -739,3 +739,83 @@ async def test_thread_reply_disagreement_skips_mutations_when_reject_denied():
     # ... but the denied ``reject`` must not resolve the thread or record feedback.
     provider.resolve_threads.assert_not_awaited()
     store.record_feedback.assert_not_called()
+
+
+_DOCS_DIFF = (
+    "diff --git a/docs/plan.md b/docs/plan.md\n"
+    "--- a/docs/plan.md\n+++ b/docs/plan.md\n@@ -1 +1 @@\n-old\n+new\n"
+)
+_CODE_DIFF = (
+    "diff --git a/src/app.py b/src/app.py\n"
+    "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+)
+_RUNNER_ASK = (
+    "<!-- score-rereview -->\n@mira-bot please review this head `abc123`. "
+    "There is no review of it yet. "
+    "End your reply with a final line Confidence: N/5 for this head.\n"
+)
+
+
+async def _ask(text: str, diff: str, mock_pr_info: PRInfo, mock_app_auth: AsyncMock):
+    mock_llm = AsyncMock()
+    mock_llm.complete = AsyncMock(return_value="answer")
+    mock_provider = AsyncMock()
+    mock_provider.get_repo_permission = AsyncMock(return_value="write")
+    mock_provider.get_pr_info = AsyncMock(return_value=mock_pr_info)
+    mock_provider.get_pr_diff = AsyncMock(return_value=diff)
+    mock_provider.post_comment = AsyncMock()
+    with (
+        patch("mira.platforms.github.webhook.create_provider", return_value=mock_provider),
+        patch("mira.platforms.handlers.create_llm", return_value=mock_llm),
+        patch("mira.platforms.handlers.load_config", return_value=MiraConfig()),
+    ):
+        await handle_comment(_make_comment_payload(text), mock_app_auth, "mira-bot")
+    return mock_llm, mock_provider
+
+
+async def test_runner_review_ask_on_docs_only_pr_is_dropped(
+    mock_app_auth: AsyncMock, mock_pr_info: PRInfo
+) -> None:
+    llm, provider = await _ask(_RUNNER_ASK, _DOCS_DIFF, mock_pr_info, mock_app_auth)
+    llm.complete.assert_not_awaited()
+    provider.post_comment.assert_not_awaited()
+
+
+async def test_score3_fix_ask_on_docs_only_pr_is_dropped(
+    mock_app_auth: AsyncMock, mock_pr_info: PRInfo
+) -> None:
+    text = "<!-- score-3-fix -->\n@mira-bot this head is 3/5. Your finding: - docs"
+    llm, _ = await _ask(text, _DOCS_DIFF, mock_pr_info, mock_app_auth)
+    llm.complete.assert_not_awaited()
+
+
+async def test_runner_review_ask_on_code_pr_still_answers(
+    mock_app_auth: AsyncMock, mock_pr_info: PRInfo
+) -> None:
+    llm, provider = await _ask(_RUNNER_ASK, _CODE_DIFF, mock_pr_info, mock_app_auth)
+    llm.complete.assert_awaited_once()
+    provider.post_comment.assert_awaited_once()
+
+
+async def test_human_question_on_docs_only_pr_still_answers(
+    mock_app_auth: AsyncMock, mock_pr_info: PRInfo
+) -> None:
+    llm, _ = await _ask("@mira-bot is this wording clear?", _DOCS_DIFF, mock_pr_info, mock_app_auth)
+    llm.complete.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("please review this head `abc`", True),
+        ("End with Confidence: N/5", True),
+        ("<!-- score-3-merged --> merged", True),
+        ("please score the head", True),
+        ("why is this slow?", False),
+        ("can you review the wording in section 2?", False),
+    ],
+)
+def test_is_review_request(text: str, expected: bool) -> None:
+    from mira.platforms.handlers import is_review_request
+
+    assert is_review_request(text) is expected
