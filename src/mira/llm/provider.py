@@ -150,6 +150,8 @@ class LLMProvider(OpenAICompatibleProvider):
         tools: list[dict],
         temperature: float | None = None,
         force_tool: str | None = None,
+        *,
+        omit_temperature: bool = False,
     ) -> str:
         """Make an LLM call with tool/function calling and retries.
 
@@ -178,6 +180,8 @@ class LLMProvider(OpenAICompatibleProvider):
         self._cap_output_budget(body)
         self._apply_reasoning(body)
         self._apply_prompt_caching(body)
+        if omit_temperature:
+            body.pop("temperature", None)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             started = time.monotonic()
@@ -220,9 +224,12 @@ class LLMProvider(OpenAICompatibleProvider):
                 # Reasoning unsupported on this model/endpoint — strip what was
                 # refused and review without thinking instead of failing.
                 self._drop_rejected_reasoning(body, api_model)
-                body["temperature"] = (
-                    temperature if temperature is not None else self.config.temperature
-                )
+                if omit_temperature:
+                    body.pop("temperature", None)
+                else:
+                    body["temperature"] = (
+                        temperature if temperature is not None else self.config.temperature
+                    )
                 resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
             # Twice: the limit the error names, then the floor if that is refused too.
             for _ in range(2):

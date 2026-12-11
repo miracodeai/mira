@@ -282,6 +282,8 @@ class ResponsesProvider(OpenAICompatibleProvider):
         tools: list[dict],
         temperature: float | None = None,
         force_tool: str | None = None,
+        *,
+        omit_temperature: bool = False,
     ) -> str:
         """Make an LLM call with tool/function calling and retries.
 
@@ -306,6 +308,8 @@ class ResponsesProvider(OpenAICompatibleProvider):
             "max_output_tokens": self.config.max_tokens,
         }
         self._apply_reasoning(body, protocol="responses")
+        if omit_temperature:
+            body.pop("temperature", None)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             resp = await client.post(
@@ -328,9 +332,12 @@ class ResponsesProvider(OpenAICompatibleProvider):
                 and "reasoning" in resp.text.lower()
             ):
                 self._drop_rejected_reasoning(body, api_model, protocol="responses")
-                body["temperature"] = (
-                    temperature if temperature is not None else self.config.temperature
-                )
+                if omit_temperature:
+                    body.pop("temperature", None)
+                else:
+                    body["temperature"] = (
+                        temperature if temperature is not None else self.config.temperature
+                    )
                 resp = await client.post(self._url, headers=self._build_headers(), json=body)
             self._handle_error(resp)
             data = resp.json()
