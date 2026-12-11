@@ -534,6 +534,7 @@ class OpenAICompatibleProvider:
         call raises ``StructuredOutputError``. Without it the historical text
         fallback is preserved for callers that tolerate prose.
         """
+        sampling = {"omit_temperature": True} if omit_temperature else {}
         try:
             return await self._call_llm_with_tools(
                 self.config.model,
@@ -541,7 +542,7 @@ class OpenAICompatibleProvider:
                 tools,
                 temperature=temperature,
                 force_tool=force_tool,
-                omit_temperature=omit_temperature,
+                **sampling,
             )
         except NonRetriableLLMError:
             raise
@@ -560,7 +561,7 @@ class OpenAICompatibleProvider:
                         tools,
                         temperature=temperature,
                         force_tool=force_tool,
-                        omit_temperature=omit_temperature,
+                        **sampling,
                     )
                 except Exception as fallback_err:
                     if isinstance(primary_err, StructuredOutputError) or isinstance(
