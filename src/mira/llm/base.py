@@ -53,6 +53,8 @@ class LLMProviderProtocol(Protocol):
         tools: list[dict],
         temperature: float | None = None,
         force_tool: str | None = None,
+        *,
+        omit_temperature: bool = False,
     ) -> str: ...
 
     async def complete_agentic(
@@ -451,6 +453,8 @@ class OpenAICompatibleProvider:
         tools: list[dict],
         temperature: float | None = None,
         force_tool: str | None = None,
+        *,
+        omit_temperature: bool = False,
     ) -> str:
         raise NotImplementedError
 
@@ -520,6 +524,8 @@ class OpenAICompatibleProvider:
         tools: list[dict],
         temperature: float | None = None,
         force_tool: str | None = None,
+        *,
+        omit_temperature: bool = False,
     ) -> str:
         """Complete a prompt using tool calling for structured output.
 
@@ -535,6 +541,7 @@ class OpenAICompatibleProvider:
                 tools,
                 temperature=temperature,
                 force_tool=force_tool,
+                omit_temperature=omit_temperature,
             )
         except NonRetriableLLMError:
             raise
@@ -553,6 +560,7 @@ class OpenAICompatibleProvider:
                         tools,
                         temperature=temperature,
                         force_tool=force_tool,
+                        omit_temperature=omit_temperature,
                     )
                 except Exception as fallback_err:
                     if isinstance(primary_err, StructuredOutputError) or isinstance(

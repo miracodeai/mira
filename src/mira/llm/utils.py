@@ -4,6 +4,20 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mira.config import LLMConfig
+
+
+def indexing_temperature_kwargs(config: LLMConfig | None) -> dict[str, Any]:
+    """Resolve sampling kwargs for an indexing-tier request."""
+    if config is None or config.provider in {"bedrock", "codex-cli", "codex_cli", "codex"}:
+        return {"temperature": 0.0}
+    if config.indexing_temperature == "omit":
+        return {"omit_temperature": True}
+    return {"temperature": config.indexing_temperature}
+
 
 # Match a full <think>…</think> block. MiniMax has been seen to close with
 # either </think> or </thinking>, so accept both.
