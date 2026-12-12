@@ -2044,6 +2044,34 @@ class TestIncrementalDiff:
         assert captured["diff_text"] == "INCR"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("compare_failed", [True, False])
+    async def test_round_2_reuses_full_diff_only_on_compare_failure(
+        self, monkeypatch, caplog, compare_failed
+    ):
+        from mira.models import ReviewResult
+
+        provider = self._provider_with_threads_and_compare([self._make_thread()], incremental="")
+        if compare_failed:
+            provider.get_compare_diff.side_effect = ProviderError("compare returned 404")
+        db = MagicMock()
+        db.get_last_reviewed_sha.return_value = "OLD_SHA"
+        db.get_repo.return_value = None
+        monkeypatch.setattr("mira.dashboard.api._app_db", db)
+        engine = ReviewEngine(
+            config=MiraConfig(), llm=AsyncMock(), provider=provider, bot_name="mira"
+        )
+        review = AsyncMock(return_value=ReviewResult())
+        monkeypatch.setattr(engine, "_review_diff_internal", review)
+
+        result = await engine.review_pr("https://github.com/o/r/pull/1")
+
+        provider.get_pr_diff.assert_awaited_once()
+        provider.get_compare_diff.assert_awaited_once()
+        assert review.await_args.args[0] == ("FULL" if compare_failed else "")
+        assert result.incremental_since == ""
+        assert ("falling back to full diff" in caplog.text) == compare_failed
+
+    @pytest.mark.asyncio
     async def test_round_2_falls_back_to_full_diff_when_no_sha(self, monkeypatch):
         """Missing last_reviewed_sha → no incremental fetch, full diff used.
         Backward compat for PRs that existed before the feature shipped."""
