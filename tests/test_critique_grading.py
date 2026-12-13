@@ -513,3 +513,28 @@ async def test_named_implementation_can_prove_a_changed_interface_breaks(referen
     prompt = await _grade([comment], code_context=context)
     assert "def save(self, data)" in prompt
     assert "def save(data)" not in prompt
+
+
+@pytest.mark.parametrize("amount", ["total(items)", 'total(")")'])
+async def test_complete_multiline_call_includes_the_argument_that_refutes_the_claim(amount):
+    comment = _comment()
+    comment.existing_code = "def charge_card(user, amount, token, currency):"
+    comment.body = "checkout.py:17 still omits currency."
+    source = f"charge_card(\n    user,\n    {amount},\n    token,\n    currency=currency,\n)"
+    prompt = await _grade([comment], code_context={("checkout.py", 17, source)})
+    assert json.dumps(source) in prompt
+
+
+@pytest.mark.parametrize(
+    ("tail", "budget"),
+    [("", 200), ("x" * 180 + "\n)", 200), ("x" * 1500 + "\n)", 4800)],
+    ids=["source-ended", "request-budget", "draft-budget"],
+)
+async def test_incomplete_call_is_marked_within_budget(tail, budget):
+    comment = _comment()
+    comment.existing_code = "def save(item, path):"
+    context = {("client.py", 1, "save(\n    item,\n" + tail)}
+    baseline = await _grade([comment])
+    prompt = await _grade([comment], code_context=context, context_char_budget=budget)
+    assert '"truncated": true' in prompt[len(baseline) :]
+    assert len(prompt) - len(baseline) <= min(budget, 1200)
