@@ -32,6 +32,11 @@ llm:
   # region: "us-east-1"
   # aws_profile: "my-profile"  # optional, uses default AWS credential chain if omitted
 
+  # Deployment only. Set in mira serve --config mira.yaml on every worker.
+  # Total in-flight requests across reviews and indexing (1–1024, default unlimited).
+  # Workers must share PostgreSQL or the same local SQLite path. See README.
+  # max_concurrent_requests: 4
+
   # Retry and timeout configuration (defaults: 3 attempts, 120s timeout, 2-30s backoff)
   # Increase for flex-tier models or proxied endpoints under load
   # max_retries: 3
