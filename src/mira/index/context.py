@@ -21,6 +21,10 @@ _DEFAULT_TOKEN_BUDGET = 8_000
 _CHARS_PER_TOKEN = 4  # conservative estimate
 
 
+# Repository path, first line (1-based), and only the source shown to the reviewer.
+SourceSnippet = tuple[str, int, str]
+
+
 @runtime_checkable
 class SourceFetcher(Protocol):
     """Protocol for fetching source code from a repository."""
@@ -57,6 +61,7 @@ async def build_code_context(
     store: IndexStore,
     token_budget: int = _DEFAULT_TOKEN_BUDGET,
     source_fetcher: SourceFetcher | None = None,
+    snippets: set[SourceSnippet] | None = None,
 ) -> str:
     """Build a compact codebase context block for the review prompt.
 
@@ -157,6 +162,7 @@ async def build_code_context(
             blast_entry = blast_by_path.get(path)
             if blast_entry and path not in changed_paths:
                 symbol_parts: list[str] = []
+                caller_snippets: list[SourceSnippet] = []
                 for sym_name in blast_entry.affected_symbols:
                     span = find_symbol_by_name(source, lang, sym_name)
                     if span:
@@ -165,12 +171,15 @@ async def build_code_context(
                         )
                         symbol_parts.append(f"```{lang}")
                         symbol_parts.append(span.source)
+                        caller_snippets.append((path, span.start_line, span.source))
                         symbol_parts.append("```")
                         symbol_parts.append("")
                 if symbol_parts:
                     block = "\n".join(symbol_parts)
                     if source_chars_used + len(block) <= source_budget:
                         source_parts.extend(symbol_parts)
+                        if snippets is not None:
+                            snippets.update(caller_snippets)
                         source_chars_used += len(block)
                         files_with_source.add(path)
             else:
@@ -189,6 +198,8 @@ async def build_code_context(
                         if source_chars_used + len(block) > source_budget:
                             break
                         source_parts.extend(block_lines)
+                        if snippets is not None:
+                            snippets.add((path, span.start_line, span.source))
                         source_chars_used += len(block)
                     files_with_source.add(path)
 

@@ -377,3 +377,20 @@ class TestBuildJITContext:
         )
         # utils.py made it in despite helpers.py failing
         assert "app/utils.py" in out
+
+
+async def test_only_imported_source_shown_to_reviewer_is_available_for_critique():
+    fetcher = _FakeFetcher(
+        {"app.py": "from lib import save", "lib.py": "def save(value):\n    pass"}
+    )
+    snippets = set()
+    for budget in (10, 1000):
+        ctx = await build_jit_cross_file_context(
+            [_file("app.py")],
+            fetcher,
+            {"lib.py"},
+            char_budget=budget,
+            snippets=snippets,
+        )
+        assert bool(snippets) == bool(ctx)
+    assert snippets == {("lib.py", 1, "def save(value):\n    pass")}

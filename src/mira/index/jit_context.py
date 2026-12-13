@@ -19,6 +19,7 @@ import re
 from pathlib import PurePosixPath
 
 from mira.core.file_types import language_from_path
+from mira.index.context import SourceSnippet
 from mira.index.extract import extract_symbols
 from mira.models import FileDiff
 
@@ -386,6 +387,7 @@ async def build_jit_cross_file_context(
     repo_tree: set[str] | None,
     char_budget: int = 12_000,
     enable_java_go: bool = True,
+    snippets: set[SourceSnippet] | None = None,
 ) -> str:
     """Fetch source for files imported by the changed files and inline symbols.
 
@@ -475,12 +477,14 @@ async def build_jit_cross_file_context(
                 f"#### `{cand}` (imported by `{changed_file.path}`)",
                 f"```{cand_lang}",
             ]
+            imported: list[SourceSnippet] = []
             file_chars = 0
             for sym in symbols:
                 trimmed = _trim_symbol(sym.source, _MAX_PER_FILE_CHARS - file_chars)
                 if not trimmed.strip():
                     continue
                 block_lines.append(trimmed)
+                imported.append((cand, sym.start_line, trimmed))
                 block_lines.append("")
                 file_chars += len(trimmed)
                 if file_chars >= _MAX_PER_FILE_CHARS:
@@ -491,6 +495,8 @@ async def build_jit_cross_file_context(
             if chars_used + len(block) > char_budget:
                 break
             parts.append(block)
+            if snippets is not None:
+                snippets.update(imported)
             chars_used += len(block)
             files_added += 1
 
