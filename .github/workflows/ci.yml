@@ -15,6 +15,18 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +56,8 @@ jobs:
         run: uv run pre-commit run --all-files --hook-stage manual mypy
 
       - name: Test
+        env:
+          MIRA_TEST_POSTGRES_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
         run: uv run pytest tests/ -v --ignore=tests/evals --ignore=tests/test_integration.py
 
   ui:
