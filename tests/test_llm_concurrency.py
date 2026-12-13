@@ -90,6 +90,31 @@ async def test_workers_share_capacity_and_recover_after_crash(backend):
             pass
 
 
+async def test_postgres_cancel_during_lock_query_closes_session(monkeypatch):
+    psycopg = pytest.importorskip("psycopg")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused.invalid/test")
+    querying = asyncio.Event()
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", AsyncMock(return_value=session))
+
+    async def execute(sql, params):
+        assert "pg_try_advisory_lock" in sql
+        querying.set()
+        await asyncio.Event().wait()
+
+    async def acquire():
+        async with request_slot(1):
+            pytest.fail("A cancelled query must not admit a request")
+
+    session.execute.side_effect = execute
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        task = group.create_task(acquire())
+        await querying.wait()
+        task.cancel()
+    session.__aexit__.assert_awaited_once()
+
+
 async def test_postgres_paused_waiter_does_not_block_another_worker(postgres, monkeypatch, waiting):
     monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=500")
 
