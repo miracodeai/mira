@@ -387,3 +387,101 @@ async def test_dispatch_evidence_uses_the_cited_location_without_a_shared_call()
     prompt = await _grade([comment], code_context=context)
     assert "default: return;" in prompt
     assert "unrelated()" not in prompt
+
+
+async def test_named_caller_outranks_earlier_compatible_call_in_same_file():
+    comment = _comment()
+    comment.existing_code = "def charge_card(amount, token, currency):"
+    comment.body = "In client.py, `checkout` still calls `charge_card(total, token)`."
+    context = {
+        ("client.py", 5, "def retry():\n    return charge_card(total, token, currency)"),
+        ("client.py", 39, "def checkout():\n    return charge_card(total, token)"),
+    }
+    prompt = await _grade([comment], code_context=context)
+    assert prompt.index("return charge_card(total, token)") < prompt.index(
+        "return charge_card(total, token, currency)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("def save(item):", "def persist(item):"), ("void save(Item i) {", "void persist(Item i) {")],
+)
+async def test_rename_keeps_old_caller_even_with_new_signature_citation(old, new):
+    comment = _comment()
+    comment.existing_code = new
+    comment.body = "client.py still calls the old name."
+    diff = FileDiff(
+        path="app.py",
+        change_type=FileChangeType.MODIFIED,
+        hunks=[HunkInfo(10, 1, 10, 1, f"-{old}\n+{new}")],
+    )
+    context = {("client.py", 17, "return save(item)")}
+    prompt = await _grade([comment], diff_files=[diff], code_context=context)
+    assert "return save(item)" in prompt
+
+
+async def test_actual_call_outranks_definitions_and_commented_out_calls():
+    comment = _comment()
+    comment.existing_code = "def greet(name, greeting):"
+    context = {
+        ("a.py", 1, "def greet(arg): pass"),
+        ("b.py", 1, "# greet(test)"),
+        ("c.js", 1, "// greet(test)"),
+        ("client.py", 17, "return greet('Ada')"),
+    }
+    prompt = await _grade([comment], code_context=context)
+    assert "return greet('Ada')" in prompt
+    assert "greet(test)" not in prompt
+    assert "def greet(arg)" not in prompt
+
+
+async def test_call_site_can_still_use_imported_definition_as_evidence():
+    comment = _comment()
+    comment.existing_code = "return save(item)"
+    context = {("lib.py", 3, "def save(item, path):\n    pass")}
+    prompt = await _grade([comment], code_context=context)
+    assert "def save(item, path)" in prompt
+
+
+async def test_overlapping_tool_results_leave_room_for_a_second_call():
+    comment = _comment()
+    comment.existing_code = "def greet(name, greeting):"
+    context = {
+        ("client.py", 1, "def first():\n    return greet(name, greeting)"),
+        ("client.py", 2, "return greet(name, greeting)"),
+        ("client.py", 20, "return greet(name)"),
+    }
+    prompt = await _grade([comment], code_context=context)
+    assert prompt.count("return greet(name, greeting)") == 1
+    assert "return greet(name)" in prompt
+
+
+async def test_adjacent_grep_hits_are_distinct_when_neither_includes_the_other():
+    comment = _comment()
+    comment.existing_code = "def greet(name, greeting):"
+    context = {("client.py", 2, "greet('A', 'Hi')"), ("client.py", 3, "greet('B')")}
+    prompt = await _grade([comment], code_context=context)
+    assert "greet('A', 'Hi')" in prompt
+    assert "greet('B')" in prompt
+
+
+async def test_calls_from_surrounding_diff_do_not_displace_cited_symbol():
+    comment = _comment()
+    comment.existing_code = "def greet(name, greeting):"
+    diff = FileDiff(
+        path="app.py",
+        change_type=FileChangeType.MODIFIED,
+        hunks=[
+            HunkInfo(
+                10, 1, 10, 2, "-def greet(name):\n+def greet(name, greeting):\n+    audit(name)"
+            )
+        ],
+    )
+    context = {
+        ("a.py", 1, "audit(x)"),
+        ("b.py", 1, "audit(y)"),
+        ("client.py", 1, "return greet('Ada')"),
+    }
+    prompt = await _grade([comment], diff_files=[diff], code_context=context)
+    assert "return greet('Ada')" in prompt
