@@ -6,7 +6,7 @@ import asyncio
 import os
 import sys
 import threading
-from contextlib import suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -25,13 +25,18 @@ def local_backend(monkeypatch, tmp_path):
     monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
 
 
+@pytest.fixture
+def postgres(monkeypatch):
+    url = os.environ.get("MIRA_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("MIRA_TEST_POSTGRES_URL must name a disposable test database")
+    monkeypatch.setenv("DATABASE_URL", url)
+
+
 @pytest.fixture(params=["local", "postgres"])
-def backend(request, monkeypatch):
+def backend(request):
     if request.param == "postgres":
-        url = os.environ.get("MIRA_TEST_POSTGRES_URL")
-        if not url:
-            pytest.skip("MIRA_TEST_POSTGRES_URL must name a disposable test database")
-        monkeypatch.setenv("DATABASE_URL", url)
+        request.getfixturevalue("postgres")
 
 
 # Report the actual admission decision instead of relying on a sleep or
@@ -58,25 +63,49 @@ asyncio.run(main())
 """
 
 
-async def test_workers_share_capacity_and_recover_after_crash(backend):
+@asynccontextmanager
+async def _paused_worker():
     worker = await asyncio.create_subprocess_exec(
         sys.executable, "-c", _WORKER, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
     )
     try:
-        async with asyncio.timeout(10):
-            async with request_slot(1):
-                assert await worker.stdout.readline() == b"waiting\n"
-            worker.stdin.write(b"retry\n")
-            assert await worker.stdout.readline() == b"acquired\n"
-            worker.kill()
-            await worker.wait()
-            async with request_slot(1):
-                pass
+        assert await worker.stdout.readline() == b"waiting\n"
+        yield worker
     finally:
         if worker.returncode is None:
             with suppress(ProcessLookupError):
                 worker.kill()
             await worker.wait()
+
+
+async def test_workers_share_capacity_and_recover_after_crash(backend):
+    async with asyncio.timeout(10), AsyncExitStack() as stack:
+        async with request_slot(1):
+            worker = await stack.enter_async_context(_paused_worker())
+        worker.stdin.write(b"retry\n")
+        assert await worker.stdout.readline() == b"acquired\n"
+        worker.kill()
+        await worker.wait()
+        async with request_slot(1):
+            pass
+
+
+async def test_postgres_paused_waiter_does_not_block_another_worker(postgres, monkeypatch, waiting):
+    monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=500")
+
+    async def acquire():
+        async with request_slot(1):
+            pass
+
+    async with asyncio.timeout(10), AsyncExitStack() as stack:
+        async with asyncio.TaskGroup() as group, request_slot(1):
+            worker = await stack.enter_async_context(_paused_worker())
+            # The child has polled a full budget and won't retry until signalled.
+            group.create_task(acquire())
+            await waiting.wait()
+            # The contender must now finish while the child is still paused.
+        worker.stdin.write(b"retry\n")
+        assert await worker.stdout.readline() == b"acquired\n"
 
 
 @pytest.fixture
