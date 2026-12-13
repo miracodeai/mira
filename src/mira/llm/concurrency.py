@@ -39,24 +39,6 @@ async def _postgres_slot(stack: AsyncExitStack, url: str, limit: int) -> None:
         await _wait_for_slot()
 
 
-def _active_tickets(directory: Path, ticket: Path | None) -> list[int]:
-    import fcntl
-
-    active = []
-    for path in directory.iterdir():
-        if path.suffix != ".ticket" or path == ticket:
-            continue
-        try:
-            with path.open() as handle:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                path.unlink()  # Owner died without removing its ticket.
-        except FileNotFoundError:
-            continue  # Released since listing the directory.
-        except BlockingIOError:
-            active.append(int(path.stem))
-    return active
-
-
 async def _local_slot(stack: AsyncExitStack, url: str, limit: int) -> None:
     import fcntl
 
@@ -68,28 +50,21 @@ async def _local_slot(stack: AsyncExitStack, url: str, limit: int) -> None:
     directory = db.with_name(db.name + ".llm")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
 
-    # Publish tickets in order so fresh requests cannot overtake waiters.
-    ticket = None
-    with (directory / "queue").open("a") as queue:
-        while True:
+    # Keep a stable inode per slot. Unlinking on release could let two
+    # processes lock different files for the same slot.
+    while True:
+        for slot in range(limit):
+            handle = (directory / f"{slot}.lock").open("a")
             try:
-                fcntl.flock(queue, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                await _wait_for_slot()
-                continue
-            try:
-                active = _active_tickets(directory, ticket)
-                if ticket is None:
-                    number = max(active, default=0) + 1
-                    ticket = directory / f"{number}.ticket"
-                    owner = stack.enter_context(ticket.open("x"))
-                    stack.callback(ticket.unlink, missing_ok=True)
-                    fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if sum(n < number for n in active) < limit:
-                    return
-            finally:
-                fcntl.flock(queue, fcntl.LOCK_UN)
-            await _wait_for_slot()
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                handle.close()
+                if isinstance(exc, BlockingIOError):
+                    continue
+                raise
+            stack.enter_context(handle)
+            return
+        await _wait_for_slot()
 
 
 @asynccontextmanager

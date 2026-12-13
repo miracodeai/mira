@@ -241,19 +241,21 @@ security checks, other review passes and index summaries. Each retry waits for
 a fresh slot after backoff. Time in the queue is outside the provider timeout.
 
 Use the same limit and coordination backend everywhere. Drain old workers when
-changing the limit.
+changing the limit. Workers poll for free slots independently, so requests
+can start out of order across processes.
 
 - **PostgreSQL** — Point `DATABASE_URL` on each instance at the same database.
-  Each worker polls for a free slot using session advisory locks. Requests
-  can start out of order across processes. Budget one extra connection per
-  active request plus up to one waiting connection per worker event loop.
+  Mira uses session advisory locks. Budget one extra connection per active
+  request plus up to one waiting connection per worker event loop.
   Use direct connections or session pooling and keep sessions alive for
   the entire call. Transaction pooling is incompatible. If a session drops
   mid-call, PostgreSQL can release its lock while the provider is still working.
 - **Local SQLite** — On POSIX, processes sharing the same local dashboard
-  database path use file locks in a writable sibling directory (by default
-  `$MIRA_INDEX_DIR/_app.db.llm`, under `./data/indexes`). Separate disks or
-  container filesystems have independent limits. Use PostgreSQL across hosts.
+  database path use a numbered file per slot in a writable sibling directory
+  (by default `$MIRA_INDEX_DIR/_app.db.llm`, under `./data/indexes`). Leave
+  these files in place while workers run. The OS releases locks on close or
+  process exit. Separate filesystems have independent limits. Use PostgreSQL
+  across hosts.
 
 Mira counts an HTTP request through the last response byte, a Bedrock Converse
 call until its thread finishes, or one Codex CLI invocation. With the limit
