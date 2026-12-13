@@ -115,7 +115,7 @@ async def test_postgres_cancel_during_lock_query_closes_session(monkeypatch):
     session.__aexit__.assert_awaited_once()
 
 
-async def test_postgres_paused_waiter_does_not_block_another_worker(postgres, monkeypatch, waiting):
+async def test_paused_waiter_does_not_block_another_worker(backend, monkeypatch, waiting):
     monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=500")
 
     async def acquire():
