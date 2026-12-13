@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,8 @@ _queues: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakValu
 
 
 async def _wait_for_slot() -> None:
-    await asyncio.sleep(0.1)
+    # Stagger competing workers so the same poller does not always win.
+    await asyncio.sleep(random.uniform(0.05, 0.15))
 
 
 async def _postgres_slot(stack: AsyncExitStack, url: str, limit: int) -> None:
@@ -24,9 +26,8 @@ async def _postgres_slot(stack: AsyncExitStack, url: str, limit: int) -> None:
     conn = await stack.enter_async_context(
         await psycopg.AsyncConnection.connect(url, autocommit=True)
     )
-    # Queue contenders behind one poller. Release the queue lock on admission.
-    # Closing the session releases all its locks, including on cancellation.
-    await conn.execute("SELECT pg_advisory_lock(hashtext('mira.llm'), 0)")
+    # Never wait inside a SQL statement or reserve the next free slot.
+    # A paused poller must leave other sessions free to make progress.
     while True:
         cursor = await conn.execute(
             "SELECT slot FROM generate_series(1, %s::int) AS slot "
@@ -34,7 +35,6 @@ async def _postgres_slot(stack: AsyncExitStack, url: str, limit: int) -> None:
             (limit,),
         )
         if await cursor.fetchone():
-            await conn.execute("SELECT pg_advisory_unlock(hashtext('mira.llm'), 0)")
             return
         await _wait_for_slot()
 
