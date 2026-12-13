@@ -356,12 +356,12 @@ class AgenticToolExecutor:
         line_cut = False
         for i in range(first, last + 1):
             text = f"{i:>5}  {lines[i - 1]}"
+            if used + len(text) + 1 > _MAX_FILE_BYTES and numbered:
+                break
             if len(text) > _MAX_FILE_BYTES:
                 # A single minified/generated line can exceed the whole window.
                 text = text[:_MAX_FILE_BYTES] + "…"
                 line_cut = True
-            if used + len(text) + 1 > _MAX_FILE_BYTES and numbered:
-                break
             numbered.append(text)
             used += len(text) + 1
             shown_last = i
