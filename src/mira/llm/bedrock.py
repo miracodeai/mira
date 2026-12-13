@@ -38,23 +38,28 @@ class _BedrockTransientError(Exception):
 
 
 def _retryable_sdk_error(error: Exception) -> bool:
-    from botocore.exceptions import ClientError, HTTPClientError
-    from botocore.exceptions import ConnectionError as BotocoreConnectionError
+    from botocore.exceptions import ClientError
+    from botocore.retries.standard import (
+        RetryContext,
+        ThrottledRetryableChecker,
+        TransientRetryableChecker,
+    )
 
-    if isinstance(error, (BotocoreConnectionError, HTTPClientError)):
+    # Let Botocore classify service codes and transport failures while
+    # Tenacity owns the attempt budget and sleeps outside the request slot.
+    response = error.response if isinstance(error, ClientError) else None
+    context = RetryContext(attempt_number=1, parsed_response=response, caught_exception=error)
+    checkers = (ThrottledRetryableChecker(), TransientRetryableChecker())
+    if any(checker.is_retryable(context) for checker in checkers):
         return True
-    if not isinstance(error, ClientError):
+    if response is None:
         return False
 
-    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-    code = error.response.get("Error", {}).get("Code")
-    return status in {429, 500, 502, 503, 504} or code in {
+    # ClientError exposes the status in metadata, without the HTTP response.
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return status in {429, 500, 502, 503, 504} or context.get_error_code() in {
         "InternalServerException",
         "ModelNotReadyException",
-        "PriorRequestNotComplete",
-        "RequestTimeout",
-        "RequestTimeoutException",
-        "TooManyRequestsException",
     }
 
 
