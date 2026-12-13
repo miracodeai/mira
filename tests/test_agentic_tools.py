@@ -54,6 +54,15 @@ class TestReadFile:
         out = await ex.execute("read_file", {"path": "src/big.py"})
         assert "truncated" in out
 
+    async def test_critique_retains_complete_lines_before_an_oversized_line(self):
+        ex = _executor({"client.py": "hidden\nreturn greet('Ada')\n" + "x" * 20_000}, ["client.py"])
+        ex.snippets = set()
+        result = await ex.execute("read_file", {"path": "client.py", "start_line": 2})
+        assert "return greet('Ada')" in result and "truncated" in result
+        assert ex.snippets == {("client.py", 2, "return greet('Ada')")}
+        await ex.execute("read_file", {"path": "client.py", "start_line": 3})
+        assert ex.snippets == {("client.py", 2, "return greet('Ada')")}
+
     @pytest.mark.asyncio
     async def test_missing_path_returns_error_string(self):
         ex = _executor({}, [])
