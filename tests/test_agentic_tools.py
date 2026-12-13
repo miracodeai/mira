@@ -120,6 +120,15 @@ class TestGrepRepo:
         assert out.startswith("[invalid regex")
 
 
+async def test_critique_only_sees_returned_windows_and_grep_hits():
+    sources = {"a.py": "hidden\nfirst()\nlast()", "b.py": "unrelated"}
+    ex = _executor(sources, list(sources))
+    ex.snippets = set()
+    await ex.execute("read_file", {"path": "a.py", "start_line": 2, "end_line": 2})
+    await ex.execute("grep_repo", {"pattern": "last"})
+    assert ex.snippets == {("a.py", 2, "first()"), ("a.py", 3, "last()")}
+
+
 class TestExecutorBudget:
     @pytest.mark.asyncio
     async def test_unknown_tool_returns_error(self):
