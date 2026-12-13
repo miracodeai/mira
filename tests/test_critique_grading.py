@@ -376,17 +376,27 @@ async def test_no_usable_context_preserves_single_file_prompt():
     assert await _grade([comment], code_context=context, context_char_budget=10) == baseline
 
 
-async def test_dispatch_evidence_uses_the_cited_location_without_a_shared_call():
+@pytest.mark.parametrize("path", ["router.ts", "src/routes/[id]/router.ts"])
+async def test_dispatch_evidence_uses_the_cited_location_without_a_shared_call(path):
     comment = _comment()
     comment.existing_code = "emit(NEW_EVENT)"
-    comment.body = "router.ts:91 silently drops the new event."
+    comment.body = f"{path}:91 silently drops the new event."
     context = {
-        ("router.ts", 9, "unrelated()"),
-        ("router.ts", 90, "switch (event.type) {\n  default: return;\n}"),
+        (path, 9, "unrelated()"),
+        (path, 90, "switch (event.type) {\n  default: return;\n}"),
     }
     prompt = await _grade([comment], code_context=context)
     assert "default: return;" in prompt
     assert "unrelated()" not in prompt
+
+
+async def test_markdown_location_matches_only_the_referenced_path():
+    comment = _comment()
+    comment.body = "See [src/routes/[id]/router.ts:3] for the dispatch point."
+    context = {("router.ts", 3, "wrong()"), ("src/routes/[id]/router.ts", 3, "route()")}
+    prompt = await _grade([comment], code_context=context)
+    assert "route()" in prompt
+    assert "wrong()" not in prompt
 
 
 async def test_named_caller_outranks_earlier_compatible_call_in_same_file():
@@ -436,12 +446,16 @@ async def test_actual_call_outranks_definitions_and_commented_out_calls():
     assert "def greet(arg)" not in prompt
 
 
-async def test_call_site_can_still_use_imported_definition_as_evidence():
+async def test_call_site_prefers_imported_definition_over_other_calls():
     comment = _comment()
     comment.existing_code = "return save(item)"
-    context = {("lib.py", 3, "def save(item, path):\n    pass")}
+    context = {
+        ("a.py", 1, "save(item, path)"),
+        ("b.py", 1, "save(x, y)"),
+        ("lib.py", 3, "def save(item, path):\n    pass"),
+    }
     prompt = await _grade([comment], code_context=context)
-    assert "def save(item, path)" in prompt
+    assert prompt.index("def save(item, path)") < prompt.index("a.py")
 
 
 async def test_overlapping_tool_results_leave_room_for_a_second_call():
@@ -485,3 +499,17 @@ async def test_calls_from_surrounding_diff_do_not_displace_cited_symbol():
     }
     prompt = await _grade([comment], diff_files=[diff], code_context=context)
     assert "return greet('Ada')" in prompt
+
+
+@pytest.mark.parametrize("reference", ["disk.py", "DiskStore"])
+async def test_named_implementation_can_prove_a_changed_interface_breaks(reference):
+    comment = _comment()
+    comment.existing_code = "def save(self, data, path):"
+    comment.body = f"{reference} still implements `save` without path."
+    context = {
+        ("a.py", 2, "def save(data): pass"),
+        ("disk.py", 14, "class DiskStore(Store):\n    def save(self, data):\n        pass"),
+    }
+    prompt = await _grade([comment], code_context=context)
+    assert "def save(self, data)" in prompt
+    assert "def save(data)" not in prompt

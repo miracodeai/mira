@@ -923,7 +923,7 @@ def _evidence_window(hunk: HunkInfo, start: int, end: int) -> str:
 _MAX_CONTEXT_PER_DRAFT = 1_200
 _MAX_CONTEXT_PER_CRITIQUE = 4_800
 _CALL_NAME = re.compile(r"\b([a-zA-Z_]\w*)[ \t]*\(")
-_DEFINITION_NAME = re.compile(r"\b(?:def|function|func|fn|fun|class)[ \t]+([a-zA-Z_]\w*)")
+_DEFINITION_NAME = re.compile(r"\b(def|function|func|fn|fun|class)[ \t]+([a-zA-Z_]\w*)")
 
 
 def _supporting_evidence(
@@ -931,37 +931,43 @@ def _supporting_evidence(
 ) -> str:
     """Prefer cited locations, then matching calls and symbols in other files."""
     claim = f"{comment.title} {(comment.body or '')[:500]}"
-    locations = set(re.findall(r"[\w./-]+:\d+", claim))
-    paths = set(re.findall(r"[\w./-]+\.\w+", claim))
     # A citation of the new signature alone loses callers of a renamed function.
     citation = comment.existing_code or ""
     diff_lines = (line[1:] for line in hunk.splitlines() if line.startswith(("+", "-")))
     changed = "\n".join([citation, *diff_lines])
-    definitions = set(_DEFINITION_NAME.findall(changed))
+    definitions = {name for _, name in _DEFINITION_NAME.findall(changed)}
     mentioned = set(re.findall(r"\w+", claim))
     calls = set(_CALL_NAME.findall(changed)) - {"if", "for", "while", "switch", "return"}
     primary_calls = definitions | set(_CALL_NAME.findall(citation))
     symbols = set(re.findall(r"`([a-zA-Z_]\w*)`", claim))
-    if not (locations or calls or symbols):
+    if not (":" in claim or calls or symbols):
         return ""
 
     end = comment.end_line or comment.line
     candidates = []
     for path, start, source in snippets:
-        named = path in paths
+        references = set()
+        if path in claim:
+            pattern = rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)(?::(\d+))?"
+            references = set(re.findall(pattern, claim))
+        named = bool(references)
         caller = ""
+        named_type = False
         lines = source.split("\n")
         for i, line in enumerate(lines):
             number = start + i
-            cited = named and f"{path}:{number}" in locations
+            cited = str(number) in references
             if not cited and line.lstrip().startswith(("#", "//", "/*", "*", "--")):
                 continue
+            is_definition = False
             if match := _DEFINITION_NAME.search(line):
-                caller = match[1]
-                # A declaration can prove a call-site mismatch. Skip namesakes
-                # when the diff already contains the declaration.
-                if not cited and caller in definitions:
+                kind, caller = match.groups()
+                if kind == "class":
+                    named_type = caller in mentioned
+                # A named implementation can still have the old interface signature.
+                if caller in definitions and not (cited or named or named_type):
                     continue
+                is_definition = caller in (primary_calls or calls)
             if path == comment.path and comment.line <= number <= end:
                 continue
             matching = calls.intersection(_CALL_NAME.findall(line))
@@ -973,6 +979,7 @@ def _supporting_evidence(
             rank = (
                 not cited,
                 not named,
+                not is_definition,
                 not named_caller,
                 primary_calls.isdisjoint(matching),
                 path == comment.path,
