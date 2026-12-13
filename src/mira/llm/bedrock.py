@@ -33,8 +33,29 @@ _JSON_RESPONSE_TOOL = {
 }
 
 
-class _BedrockThrottlingError(Exception):
-    """Wrapper for Bedrock throttling/availability errors to target retries."""
+class _BedrockTransientError(Exception):
+    """Retryable failure of a single Converse attempt."""
+
+
+def _retryable_sdk_error(error: Exception) -> bool:
+    from botocore.exceptions import ClientError, HTTPClientError
+    from botocore.exceptions import ConnectionError as BotocoreConnectionError
+
+    if isinstance(error, (BotocoreConnectionError, HTTPClientError)):
+        return True
+    if not isinstance(error, ClientError):
+        return False
+
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    code = error.response.get("Error", {}).get("Code")
+    return status in {429, 500, 502, 503, 504} or code in {
+        "InternalServerException",
+        "ModelNotReadyException",
+        "PriorRequestNotComplete",
+        "RequestTimeout",
+        "RequestTimeoutException",
+        "TooManyRequestsException",
+    }
 
 
 def _openai_tool_to_bedrock(tool: dict) -> dict:
@@ -158,7 +179,7 @@ class BedrockProvider:
                 max=self.config.retry_max_wait,
                 jitter=2,
             ),
-            retry=retry_if_exception_type(_BedrockThrottlingError),
+            retry=retry_if_exception_type(_BedrockTransientError),
             reraise=True,
         )
         self._call_converse = self._retry(self._call_converse)
@@ -263,14 +284,15 @@ class BedrockProvider:
         error_name = type(error).__name__
         error_msg = str(error)
 
-        # Throttling — retryable
-        if error_name in ("ThrottlingException", "ServiceUnavailableException"):
-            logger.warning("Bedrock throttled: model=%s, error=%s", model, error_msg)
-            raise _BedrockThrottlingError(error_msg) from error
-
-        if "ThrottlingException" in error_msg or "Too many requests" in error_msg:
-            logger.warning("Bedrock throttled: model=%s, error=%s", model, error_msg)
-            raise _BedrockThrottlingError(error_msg) from error
+        # Only take over SDK retries when the client has been limited to one attempt.
+        if (
+            error_name in ("ThrottlingException", "ServiceUnavailableException")
+            or "ThrottlingException" in error_msg
+            or "Too many requests" in error_msg
+            or (self.config.max_concurrent_requests is not None and _retryable_sdk_error(error))
+        ):
+            logger.warning("Transient Bedrock error: model=%s, error=%s", model, error_msg)
+            raise _BedrockTransientError(error_msg) from error
 
         # Access denied — not retryable, clear message
         if "AccessDeniedException" in error_msg:
