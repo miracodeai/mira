@@ -70,7 +70,8 @@ def _tool_call(name: str, arguments: dict) -> dict:
     }
 
 
-def test_local_review_reads_unchanged_caller(checkout: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("tool", ["read_file", "grep_repo"])
+def test_local_review_reads_unchanged_caller(checkout: Path, monkeypatch: pytest.MonkeyPatch, tool):
     assert _git(checkout, "diff", "--name-only", "main...HEAD") == "src/service.py"
     (checkout / "src/caller.py").write_text("UNSTAGED_CALLER\n")
     (checkout / "AGENTS.md").write_text("DIRTY_RULE\n")
@@ -78,7 +79,7 @@ def test_local_review_reads_unchanged_caller(checkout: Path, monkeypatch: pytest
     (checkout / "untracked.py").write_text("UNTRACKED_SOURCE\n")
     (checkout / ".mira.yaml").write_text(
         "review:\n"
-        "  self_critique: false\n"
+        "  self_critique: true\n"
         "  security_pass: false\n"
         "  second_look: false\n"
         "  include_summary: false\n"
@@ -99,7 +100,9 @@ def test_local_review_reads_unchanged_caller(checkout: Path, monkeypatch: pytest
             assert "def greet(name, greeting)" in prompt
             assert "Preserve compatibility with existing callers." in prompt
             assert "DIRTY_RULE" not in prompt
-            return _tool_call("read_file", {"path": "src/caller.py"})
+            if tool == "grep_repo":
+                return _tool_call(tool, {"pattern": "greet"})
+            return _tool_call(tool, {"path": "src/caller.py"})
         tool_result = next(msg["content"] for msg in messages if msg["role"] == "tool")
         assert "return greet('Ada')" in tool_result
         assert "UNSTAGED_CALLER" not in tool_result
@@ -120,6 +123,12 @@ def test_local_review_reads_unchanged_caller(checkout: Path, monkeypatch: pytest
             },
         )
 
+    async def critique(messages, tools, temperature):
+        prompt = messages[0]["content"]
+        evidence = "proven" if "return greet('Ada')" in prompt else "unsupported"
+        return json.dumps({"verdicts": [{"index": 0, "evidence": evidence}]})
+
+    llm.complete_with_tools = AsyncMock(side_effect=critique)
     llm.complete_agentic = AsyncMock(side_effect=complete_agentic)
     monkeypatch.setattr("mira.cli.create_llm", lambda _: llm)
 
@@ -129,6 +138,11 @@ def test_local_review_reads_unchanged_caller(checkout: Path, monkeypatch: pytest
 
     assert result.exit_code == 1, result.output
     assert llm.complete_agentic.await_count == 2
+    llm.complete_with_tools.assert_awaited_once()
+    prompt = llm.complete_with_tools.await_args.kwargs["messages"][0]["content"]
+    assert "+def greet(name, greeting)" in prompt
+    assert "return greet('Ada')" in prompt
+    assert "UNSTAGED_CALLER" not in prompt
     assert dashboard.mock_calls == []
     findings = json.loads(result.output)["comments"]
     assert [(finding["path"], finding["line"]) for finding in findings] == [("src/service.py", 1)]
