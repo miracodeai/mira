@@ -1,5 +1,5 @@
 import { fetchJson } from "./http"
-import type { ActivityDetailModel, ActivityResponse } from "./types"
+import type { ActivityDetailModel, ActivityResponse, WebhookSkip } from "./types"
 
 // Org-wide feed of review events across all repos.
 export const activityApi = {
@@ -13,6 +13,9 @@ export const activityApi = {
       query ? `/api/activity?${query}` : "/api/activity"
     )
   },
+
+  listSkippedWebhooks: () =>
+    fetchJson<WebhookSkip[]>("/api/activity/skipped-webhooks"),
 
   // Full detail (reviews + comments + files + human replies) for one PR.
   getActivityDetail: (owner: string, repo: string, prNumber: number) =>

@@ -13,6 +13,7 @@ import {
 import { useEffect, useMemo, useState } from "react"
 import { Area, AreaChart, CartesianGrid, XAxis } from "recharts"
 
+import { SkippedWebhooks } from "@/components/dashboard/skipped-webhooks"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -49,9 +50,11 @@ import {
   type ActivityReviewModel,
   type PRReplyModel,
 } from "@/lib/api"
+import { filterWebhookSkips } from "@/lib/webhook-skips"
 import { useAsync, useDocumentTitle } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 
+const VIEWS = ["Reviewed PRs", "Skipped webhooks"] as const
 const ALL_REPOS = "__all__"
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100]
 const LIVE_INTERVAL_SECS = 10
@@ -315,6 +318,8 @@ function SeverityBadges({
 export function ActivityPage() {
   useDocumentTitle("Activity")
 
+  const [view, setView] = useState<(typeof VIEWS)[number]>("Reviewed PRs")
+  const skipped = view === "Skipped webhooks"
   const [period, setPeriod] = useState<"day" | "week" | "month">("day")
   const [search, setSearch] = useState("")
   const [debouncedSearch, setDebouncedSearch] = useState("")
@@ -376,19 +381,27 @@ export function ActivityPage() {
   }, [ticking])
 
   const { data: timeseries, loading: chartLoading } = useAsync(
-    () => api.getTimeseries(period),
-    [period, refreshKey],
+    () => (skipped ? Promise.resolve(null) : api.getTimeseries(period)),
+    [skipped, period, refreshKey],
   )
 
-  const { data: activity, loading, error } = useAsync(
-    () =>
-      api.listActivity({
+  const reviews = useAsync(
+    () => {
+      if (skipped) return Promise.resolve(null)
+      return api.listActivity({
         limit: 1000,
         q: debouncedSearch || undefined,
         repo: repo === ALL_REPOS ? undefined : repo,
-      }),
-    [debouncedSearch, repo, refreshKey],
+      })
+    },
+    [skipped, debouncedSearch, repo, refreshKey],
   )
+  const webhooks = useAsync(
+    () => (skipped ? api.listSkippedWebhooks() : Promise.resolve(null)),
+    [skipped, refreshKey],
+  )
+  const { loading, error } = skipped ? webhooks : reviews
+  const activity = reviews.data
 
   // Full per-PR detail (reviews + comments + files + replies) for the panel.
   const { data: detail, loading: detailLoading } = useAsync(
@@ -401,18 +414,33 @@ export function ActivityPage() {
 
   const events = useMemo(() => activity?.events ?? [], [activity?.events])
   // Keep the repo list stable across searches: prefer the unfiltered list.
-  const repos = useMemo(() => activity?.repos ?? [], [activity?.repos])
+  const repos = useMemo(() => {
+    const slugs = skipped
+      ? webhooks.data?.map((row) => row.repository)
+      : activity?.repos
+    const options = new Set(slugs)
+    if (repo !== ALL_REPOS) options.add(repo)
+    return [...options].sort()
+  }, [skipped, webhooks.data, activity?.repos, repo])
+
+  const seconds = TIME_WINDOWS.find((w) => w.value === windowSel)?.seconds
+  // eslint-disable-next-line react-hooks/purity -- a relative window is measured at render
+  const cutoff = seconds ? Math.floor(Date.now() / 1000) - seconds : 0
+  const skips = useMemo(() => {
+    return filterWebhookSkips(
+      webhooks.data ?? [],
+      debouncedSearch,
+      repo === ALL_REPOS ? "" : repo,
+      cutoff,
+    )
+  }, [webhooks.data, debouncedSearch, repo, cutoff])
 
   const prs = useMemo(() => groupByPR(events), [events])
 
   // Recency filter on "last reviewed".
   const windowFilteredPRs = useMemo(() => {
-    const win = TIME_WINDOWS.find((w) => w.value === windowSel)
-    if (!win || win.seconds === 0) return prs
-    // eslint-disable-next-line react-hooks/purity -- a relative window is measured at render
-    const cutoff = Date.now() / 1000 - win.seconds
-    return prs.filter((g) => g.lastReviewedAt >= cutoff)
-  }, [prs, windowSel])
+    return cutoff ? prs.filter((g) => g.lastReviewedAt >= cutoff) : prs
+  }, [prs, cutoff])
 
   // Client-side sort over the grouped PRs. Default: most recently reviewed.
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({
@@ -441,6 +469,7 @@ export function ActivityPage() {
 
   // Pagination. Reset to the first page whenever the result set changes shape.
   const pageKey = JSON.stringify([
+    skipped,
     debouncedSearch,
     repo,
     windowSel,
@@ -454,14 +483,21 @@ export function ActivityPage() {
     setPage(0)
   }
 
-  const totalPages = Math.max(1, Math.ceil(sortedPRs.length / pageSize))
+  const total = skipped ? skips.length : sortedPRs.length
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const safePage = Math.min(page, totalPages - 1)
-  const pagedPRs = sortedPRs.slice(
-    safePage * pageSize,
-    safePage * pageSize + pageSize,
-  )
-  const rangeStart = sortedPRs.length === 0 ? 0 : safePage * pageSize + 1
-  const rangeEnd = Math.min(sortedPRs.length, safePage * pageSize + pageSize)
+  const offset = safePage * pageSize
+  const rangeStart = total === 0 ? 0 : offset + 1
+  const rangeEnd = Math.min(total, offset + pageSize)
+  const pagedPRs = sortedPRs.slice(offset, rangeEnd)
+
+  const hasFilters = debouncedSearch || repo !== ALL_REPOS || windowSel !== "any"
+  const emptyMessage = skipped
+    ? "No skipped webhooks recorded yet."
+    : "Mira hasn't reviewed any PRs yet."
+  const noMatches = skipped
+    ? "No skipped webhooks match your filters."
+    : "No PRs match your filters."
 
   const refresh = () => setRefreshKey((k) => k + 1)
 
@@ -471,14 +507,34 @@ export function ActivityPage() {
     // because the layout's <main> height comes from flex-grow under a
     // min-h-svh wrapper (no definite height for a percentage child).
     <div className="flex h-[calc(100svh-3rem)] flex-col gap-4 overflow-hidden p-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Activity</h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-2xl font-semibold tracking-tight">Activity</h1>
+            <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Activity view">
+              {VIEWS.map((label) => (
+                <Button
+                  key={label}
+                  size="sm"
+                  variant={view === label ? "default" : "ghost"}
+                  aria-pressed={view === label}
+                  onClick={() => {
+                    closeDetail()
+                    setView(label)
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </div>
           <p className="text-sm text-muted-foreground">
-            Every PR Mira has reviewed, across all repositories.
+            {skipped
+              ? "The latest 500 skipped webhooks and the filters that stopped them."
+              : "Every PR Mira has reviewed, across all repositories."}
           </p>
         </div>
-        <div className="flex gap-1">
+        <div className="flex gap-1" hidden={skipped}>
           {(["day", "week", "month"] as const).map((p) => (
             <button
               key={p}
@@ -496,7 +552,7 @@ export function ActivityPage() {
       </div>
 
       {/* Top graph: reviews + issues found over time */}
-      <Card className="shrink-0">
+      <Card className="shrink-0" hidden={skipped}>
         <CardContent className="pt-6">
           {chartLoading ? (
             <Skeleton className="h-[160px] w-full" />
@@ -553,7 +609,9 @@ export function ActivityPage() {
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             aria-label="Search activity"
-            placeholder="Search by PR title, number, repo, or category…"
+            placeholder={skipped
+              ? "Search PRs, repos, events, filters, or reasons…"
+              : "Search by PR title, number, repo, or category…"}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className={cn("pl-8", search && ACTIVE_FILTER)}
@@ -623,7 +681,7 @@ export function ActivityPage() {
         </Button>
       </div>
 
-      {/* Table — one row per PR. Only this card scrolls; pagination pinned. */}
+      {/* Only the table scrolls; pagination stays pinned. */}
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
         {loading ? (
           <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
@@ -633,19 +691,19 @@ export function ActivityPage() {
           <div className="flex flex-1 items-center justify-center p-12 text-center text-sm text-destructive">
             Couldn't load activity: {error}
           </div>
-        ) : sortedPRs.length === 0 ? (
+        ) : total === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-12 text-center">
             <ActivityIcon className="h-8 w-8 text-muted-foreground" />
             <p className="text-sm text-muted-foreground">
-              {debouncedSearch || repo !== ALL_REPOS || windowSel !== "any"
-                ? "No PRs match your filters."
-                : "Mira hasn't reviewed any PRs yet."}
+              {hasFilters ? noMatches : emptyMessage}
             </p>
           </div>
         ) : (
           <>
-            <div className="themed-scrollbar min-h-0 flex-1 overflow-auto">
-              <Table containerClassName="overflow-x-visible overflow-y-visible">
+            {skipped ? (
+              <SkippedWebhooks rows={skips.slice(offset, rangeEnd)} />
+            ) : (
+              <Table containerClassName="themed-scrollbar min-h-0 flex-1 overflow-auto">
                 <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_var(--border)]">
                   <TableRow>
                     <SortHead label="Repo" sortKey="repo" sort={sort} onSort={toggleSort} />
@@ -721,13 +779,13 @@ export function ActivityPage() {
                   ))}
                 </TableBody>
               </Table>
-            </div>
+            )}
 
             {/* Pagination, pinned under the scrolling table */}
             <div className="flex shrink-0 items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
               <div className="flex items-center gap-3">
                 <span>
-                  {rangeStart}–{rangeEnd} of {sortedPRs.length} PRs
+                  {rangeStart}–{rangeEnd} of {total} {skipped ? "webhooks" : "PRs"}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <span>Rows:</span>
