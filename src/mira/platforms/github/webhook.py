@@ -1110,6 +1110,8 @@ async def handle_repos_removed(
     bot_name: str,
 ) -> None:
     """Handle installation_repositories.removed — remove specific repos."""
+    import asyncio
+
     repos = payload.get("repositories_removed", [])
     logger.info("handle_repos_removed: removing %d repos", len(repos))
 
@@ -1120,7 +1122,7 @@ async def handle_repos_removed(
             if "/" not in full_name:
                 continue
             owner, repo = full_name.split("/", 1)
-            app_db.delete_repo(owner, repo)
+            await asyncio.to_thread(app_db.delete_repo, owner, repo)
             logger.info("Removed repo %s", full_name)
     except Exception:
         logger.exception("Error handling repos_removed")

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from enum import Enum
 from typing import Any
 
-from mira.dashboard.db import WEBHOOK_SKIP_MAX_DELAY, WebhookSkip
+from mira.dashboard.db import WebhookSkip
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +46,18 @@ def noop_skip(reason: SkipReason) -> None:
     pass
 
 
-async def _record(skip: WebhookSkip, delivery_id: str, installation_id: int | None) -> None:
+async def _record(
+    skip: WebhookSkip, delivery_id: str, installation_id: int | None, received_at: float
+) -> None:
     try:
         from mira.dashboard.api import _app_db
 
-        if time.time() - skip.created_at > WEBHOOK_SKIP_MAX_DELAY:
-            return
         await asyncio.to_thread(
-            _app_db.record_webhook_skip, skip, delivery_id, installation_id=installation_id
+            _app_db.record_webhook_skip,
+            skip,
+            delivery_id,
+            installation_id=installation_id,
+            received_at=received_at,
         )
     except Exception:
         logger.warning("Could not save webhook skip decision")
@@ -86,6 +90,7 @@ def skip_recorder(
 ) -> SkipCallback:
     """Extract only repository coordinates. Never queue a payload for diagnostics."""
     try:
+        received_at = time.time()
         repository, number = _coordinates(platform, event, payload)
         installation = payload.get("installation")
         installation_id = None
@@ -104,7 +109,7 @@ def skip_recorder(
     def record(reason: SkipReason) -> None:
         try:
             skip = WebhookSkip(time.time(), platform, repository, number, event, *reason.value)
-            tasks.add_task(_record, skip, delivery_id, installation_id)
+            tasks.add_task(_record, skip, delivery_id, installation_id, received_at)
         except Exception:
             logger.warning("Could not schedule webhook skip recording")
 

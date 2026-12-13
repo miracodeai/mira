@@ -408,6 +408,23 @@ def test_dashboard_sync_preserves_uninstall_choice(client, db, monkeypatch, choi
     assert db.get_repo("other", "repo")
 
 
+async def test_batch_removal_runs_off_the_event_loop(db):
+    import threading
+
+    from mira.platforms.github.webhook import handle_repos_removed
+
+    payload = {"repositories_removed": [{"full_name": "org/one"}, {"full_name": "org/two"}]}
+    calls = []
+
+    def remove(owner, repo):
+        calls.append((owner, repo, threading.get_ident()))
+
+    with patch.object(db, "delete_repo", side_effect=remove):
+        await handle_repos_removed(payload, AsyncMock(), "mira")
+    assert [(owner, repo) for owner, repo, _ in calls] == [("org", "one"), ("org", "two")]
+    assert all(thread != threading.get_ident() for _, _, thread in calls)
+
+
 def test_cleanup_failure_does_not_interrupt_repository_removal(client, db, caplog):
     from mira.dashboard.db import WebhookSkip
 
@@ -465,6 +482,45 @@ def test_delayed_skip_cannot_restore_deleted_history(client, db, removal):
 
     assert _post(client, "github", "push", payload).json() == {"status": "ignored"}
     assert len(db.list_webhook_skips()) == 1
+
+
+@pytest.mark.parametrize("removal", ["repo", "installation", "expired", "none"])
+async def test_deferred_review_decision_respects_receipt_time(db, removal):
+    from fastapi import BackgroundTasks
+
+    from mira.dashboard.db import WEBHOOK_SKIP_MAX_DELAY
+    from mira.platforms.github.webhook import dispatch_github_event
+
+    db.register_repo("org", "app", installation_id=37)
+    event, payload = _review_request("github")
+    payload["installation"] = {"id": 37}
+    auth = AsyncMock()
+    auth.get_bot_identity.return_value = "mira"
+    cfg = MiraConfig()
+    cfg.commands.blocked_users = ["tester"]
+    tasks = BackgroundTasks()
+    with patch("time.time", return_value=100):
+        assert await dispatch_github_event(event, payload, auth, "mira", tasks) == "processing"
+    with patch("time.time", return_value=101):
+        if removal == "installation":
+            assert db.delete_repos_by_installation(37) == 1
+        elif removal != "none":
+            db.delete_repo("org", "app")
+
+    decision_time = 102 + (WEBHOOK_SKIP_MAX_DELAY if removal == "expired" else 0)
+    with (
+        patch("time.time", return_value=decision_time),
+        patch("mira.platforms.handlers.load_config", return_value=cfg),
+        patch("mira.platforms.github.webhook.create_provider", return_value=AsyncMock()),
+    ):
+        if removal == "expired":
+            db.delete_repo("org", "other")
+        await tasks()
+    if removal == "none":
+        (skip,) = db.list_webhook_skips()
+        assert (skip.created_at, skip.filter_name) == (decision_time, "commands")
+    else:
+        assert db.list_webhook_skips() == []
 
 
 async def test_old_queued_skip_expires_with_deletion_markers(db):

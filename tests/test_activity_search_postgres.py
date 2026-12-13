@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -211,11 +212,16 @@ def test_postgres_webhook_skips(postgres_activity, monkeypatch):
         pg.record_webhook_skip(
             replace(skip, repository="org/early", created_at=3), installation_id=37
         )
+        received_at = time.time()
         assert pg.delete_repos_by_installation(37) == 1
         worker = AppDatabase(url, admin_password="synthetic")
         try:
             worker.record_webhook_skip(skip)
-            worker.record_webhook_skip(replace(skip, repository="org/early"), installation_id=37)
+            worker.record_webhook_skip(
+                replace(skip, repository="org/early", created_at=time.time()),
+                installation_id=37,
+                received_at=received_at,
+            )
             assert pg.list_webhook_skips() == []
             worker.record_webhook_skip(skip, installation_id=38)
             assert pg.list_webhook_skips() == [skip]

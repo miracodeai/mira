@@ -1919,7 +1919,12 @@ class AppDatabase:
                 yield lambda sql, params: cur.execute(sql.replace("?", "%s"), params)
 
     def record_webhook_skip(
-        self, skip: WebhookSkip, delivery_id: str = "", *, installation_id: int | None = None
+        self,
+        skip: WebhookSkip,
+        delivery_id: str = "",
+        *,
+        installation_id: int | None = None,
+        received_at: float | None = None,
     ) -> None:
         # NULL keys stay distinct on both backends when a host sends no delivery ID.
         digest = hashlib.sha256(delivery_id.encode()).hexdigest() if delivery_id else None
@@ -1952,13 +1957,16 @@ class AppDatabase:
             installation_id,
             repo_scope,
             scope,
-            skip.created_at,
+            # A queued handler can decide to skip after its repository was deleted.
+            skip.created_at if received_at is None else received_at,
         )
         prune = (
             "DELETE FROM webhook_skips WHERE id NOT IN "
             "(SELECT id FROM webhook_skips ORDER BY created_at DESC, id DESC LIMIT ?)"
         )
         with self._skip_writer() as execute:
+            if received_at is not None and time.time() - received_at > WEBHOOK_SKIP_MAX_DELAY:
+                return
             execute(insert, values)
             execute(prune, (WEBHOOK_SKIP_LIMIT,))
 
