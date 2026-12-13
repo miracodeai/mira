@@ -14,6 +14,7 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from mira.config import LLMConfig
 from mira.exceptions import LLMError, NonRetriableLLMError, StructuredOutputError
 from mira.llm import provider_profiles as profiles
+from mira.llm.concurrency import request_slot
 from mira.llm.tool_schemas import SUBMIT_REVIEW_TOOL, SUBMIT_WALKTHROUGH_TOOL
 
 logger = logging.getLogger(__name__)
@@ -201,6 +202,11 @@ class OpenAICompatibleProvider:
         self._call_llm_agentic = self._retry(self._call_llm_agentic)
 
     # ── Shared helpers ─────────────────────────────────────────────
+
+    async def _post(self, client: httpx.AsyncClient, url: str, body: dict) -> httpx.Response:
+        # HTTPX post() reads the entire body, including chunked responses.
+        async with request_slot(self.config.max_concurrent_requests):
+            return await client.post(url, headers=self._build_headers(), json=body)
 
     def _build_headers(self) -> dict[str, str]:
         """Build request headers: Content-Type, optional Bearer auth, and any

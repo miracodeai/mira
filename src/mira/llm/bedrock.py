@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from contextlib import suppress
 from typing import ClassVar
 
 from tenacity import (
@@ -15,6 +17,7 @@ from tenacity import (
 
 from mira.config import LLMConfig
 from mira.exceptions import LLMError, StructuredOutputError
+from mira.llm.concurrency import request_slot
 from mira.llm.tool_schemas import SUBMIT_REVIEW_TOOL, SUBMIT_WALKTHROUGH_TOOL
 
 logger = logging.getLogger(__name__)
@@ -130,7 +133,15 @@ class BedrockProvider:
             profile_name=config.aws_profile,
             region_name=config.region,
         )
-        self._client = session.client("bedrock-runtime")
+        if config.max_concurrent_requests is None:
+            self._client = session.client("bedrock-runtime")
+        else:
+            from botocore.config import Config
+
+            # Leave retry backoff to Tenacity, outside the permit.
+            self._client = session.client(
+                "bedrock-runtime", config=Config(retries={"total_max_attempts": 1})
+            )
         self.total_prompt_tokens = 0
         self.total_completion_tokens = 0
         logger.info(
@@ -172,8 +183,6 @@ class BedrockProvider:
         max_tokens: int | None = None,
     ) -> dict:
         """Call Bedrock Converse API via thread executor."""
-        import asyncio
-
         system, conversation = _messages_to_bedrock(messages)
 
         max_out = max_tokens if max_tokens is not None else self.config.max_tokens
@@ -209,9 +218,8 @@ class BedrockProvider:
 
         logger.debug("Bedrock request: model=%s, messages=%d", model, len(conversation))
 
-        loop = asyncio.get_running_loop()
         try:
-            response = await loop.run_in_executor(None, lambda: self._client.converse(**kwargs))
+            response = await self._send_converse(kwargs)
         except Exception as e:
             self._handle_api_error(e, model)
             raise  # unreachable, but satisfies type checkers
@@ -231,6 +239,24 @@ class BedrockProvider:
         )
 
         return response
+
+    async def _send_converse(self, kwargs: dict) -> dict:
+        limit = self.config.max_concurrent_requests
+        async with request_slot(limit):
+            loop = asyncio.get_running_loop()
+            call = loop.run_in_executor(None, lambda: self._client.converse(**kwargs))
+            if limit is None:
+                return await call
+            # Cancellation cannot stop a running SDK thread. Keep its slot
+            # until it finishes, then propagate the original cancellation.
+            try:
+                return await asyncio.shield(call)
+            except asyncio.CancelledError:
+                drain = asyncio.gather(call, return_exceptions=True)
+                while not drain.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.shield(drain)
+                raise
 
     def _handle_api_error(self, error: Exception, model: str) -> None:
         """Classify Bedrock errors and raise appropriate exceptions."""

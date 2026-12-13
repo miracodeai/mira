@@ -80,11 +80,7 @@ class LLMProvider(OpenAICompatibleProvider):
             body.pop("temperature", None)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
-            resp = await client.post(
-                self._chat_url(),
-                headers=self._build_headers(),
-                json=body,
-            )
+            resp = await self._post(client, self._chat_url(), body)
             if (
                 resp.status_code == 400
                 and self._has_reasoning(body)
@@ -97,12 +93,12 @@ class LLMProvider(OpenAICompatibleProvider):
                     body["temperature"] = (
                         temperature if temperature is not None else self.config.temperature
                     )
-                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+                resp = await self._post(client, self._chat_url(), body)
             # Twice: the limit the error names, then the floor if that is refused too.
             for _ in range(2):
                 if resp.status_code != 400 or not self._lower_rejected_budget(body, resp.text):
                     break
-                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+                resp = await self._post(client, self._chat_url(), body)
             self._handle_error(resp)
             data = resp.json()
             # A caller that set its own budget asked for a short answer; only
@@ -112,9 +108,7 @@ class LLMProvider(OpenAICompatibleProvider):
                 if omit_temperature:
                     retry_body.pop("temperature", None)
                 self._account_usage(data)
-                resp = await client.post(
-                    self._chat_url(), headers=self._build_headers(), json=retry_body
-                )
+                resp = await self._post(client, self._chat_url(), retry_body)
                 self._handle_error(resp)
                 data = resp.json()
 
@@ -182,11 +176,7 @@ class LLMProvider(OpenAICompatibleProvider):
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
             started = time.monotonic()
             try:
-                resp = await client.post(
-                    self._chat_url(),
-                    headers=self._build_headers(),
-                    json=body,
-                )
+                resp = await self._post(client, self._chat_url(), body)
             except Exception as exc:
                 # Transport-level failures (drops, resets) carry no HTTP status
                 # or body, so record the context that is otherwise discarded.
@@ -211,7 +201,7 @@ class LLMProvider(OpenAICompatibleProvider):
                 logger.info("Model %s rejected forced tool_choice; retrying with auto", api_model)
                 self._no_forced_tool_choice.add(api_model)
                 body["tool_choice"] = "auto"
-                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+                resp = await self._post(client, self._chat_url(), body)
             if (
                 resp.status_code == 400
                 and self._has_reasoning(body)
@@ -223,20 +213,18 @@ class LLMProvider(OpenAICompatibleProvider):
                 body["temperature"] = (
                     temperature if temperature is not None else self.config.temperature
                 )
-                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+                resp = await self._post(client, self._chat_url(), body)
             # Twice: the limit the error names, then the floor if that is refused too.
             for _ in range(2):
                 if resp.status_code != 400 or not self._lower_rejected_budget(body, resp.text):
                     break
-                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+                resp = await self._post(client, self._chat_url(), body)
             self._handle_error(resp)
             data = resp.json()
             retry_body = self._budget_exhausted_retry(body, data)
             if retry_body is not None:
                 self._account_usage(data)
-                resp = await client.post(
-                    self._chat_url(), headers=self._build_headers(), json=retry_body
-                )
+                resp = await self._post(client, self._chat_url(), retry_body)
                 self._handle_error(resp)
                 data = resp.json()
 
@@ -316,11 +304,7 @@ class LLMProvider(OpenAICompatibleProvider):
         self._apply_prompt_caching(body, conversation=True)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
-            resp = await client.post(
-                self._chat_url(),
-                headers=self._build_headers(),
-                json=body,
-            )
+            resp = await self._post(client, self._chat_url(), body)
             if (
                 resp.status_code == 400
                 and self._has_reasoning(body)
@@ -330,20 +314,18 @@ class LLMProvider(OpenAICompatibleProvider):
                 body["temperature"] = (
                     temperature if temperature is not None else self.config.temperature
                 )
-                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+                resp = await self._post(client, self._chat_url(), body)
             # Twice: the limit the error names, then the floor if that is refused too.
             for _ in range(2):
                 if resp.status_code != 400 or not self._lower_rejected_budget(body, resp.text):
                     break
-                resp = await client.post(self._chat_url(), headers=self._build_headers(), json=body)
+                resp = await self._post(client, self._chat_url(), body)
             self._handle_error(resp)
             data = resp.json()
             retry_body = self._budget_exhausted_retry(body, data)
             if retry_body is not None:
                 self._account_usage(data)
-                resp = await client.post(
-                    self._chat_url(), headers=self._build_headers(), json=retry_body
-                )
+                resp = await self._post(client, self._chat_url(), retry_body)
                 self._handle_error(resp)
                 data = resp.json()
 
