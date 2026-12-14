@@ -199,6 +199,16 @@ export interface ActivityEventModel extends ReviewEventModel {
   author_avatar_url: string
 }
 
+export interface WebhookSkip {
+  created_at: number
+  platform: string
+  repository: string
+  pr_number: number | null
+  event: string
+  filter_name: string
+  reason: string
+}
+
 export interface ActivityResponse {
   events: ActivityEventModel[]
   repos: string[]
