@@ -24,7 +24,7 @@ Guidelines:
 ## Human review comments to analyse
 
 {% for c in comments %}
-### Comment {{ loop.index }} — {{ c.path }}:{{ c.line }} — by @{{ c.author }}
+### Comment {{ loop.index }} — {{ c.path }}:{{ c.line }}{{ ' — by @' ~ c.author if c.author is not none else '' }}
 {{ c.body }}
 
 {% endfor %}
