@@ -23,6 +23,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 
 from mira.config import LLMConfig
 from mira.exceptions import LLMError
+from mira.llm.concurrency import request_slot
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,10 @@ class CodexCLIProvider:
         reraise=True,
     )
     async def _run_codex(self, prompt: str) -> str:
+        async with request_slot(self.config.max_concurrent_requests):
+            return await self._run_once(prompt)
+
+    async def _run_once(self, prompt: str) -> str:
         with tempfile.TemporaryDirectory(prefix="mira-codex-") as tmpdir:
             output_path = str(Path(tmpdir) / "last-message.txt")
             runtime_home = str(Path(tmpdir) / "runtime")

@@ -350,3 +350,24 @@ class TestGlobalDefaults:
         )
         assert config.review.walkthrough is False
         assert config.review.walkthrough_sequence_diagram is True
+
+
+def test_llm_concurrency_is_deployment_only(tmp_path: Path):
+    deployment = tmp_path / "mira.yaml"
+    repo = tmp_path / ".mira.yaml"
+    deployment.write_text("llm:\n  max_concurrent_requests: 2\n")
+    repo.write_text("llm:\n  max_concurrent_requests: 99\n")
+    assert load_config(repo).llm.max_concurrent_requests is None
+    assert set_global_defaults(deployment).llm.max_concurrent_requests == 2
+    assert load_config(repo).llm.max_concurrent_requests == 2
+    repo.write_text("llm:\n  max_concurrent_requests: null\n")
+    assert load_config(repo).llm.max_concurrent_requests == 2
+    assert load_config(repo, trust_execution_settings=True).llm.max_concurrent_requests is None
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "true", "1.5", "1025"])
+def test_invalid_llm_concurrency_rejected_at_startup(tmp_path: Path, value: str):
+    deployment = tmp_path / "mira.yaml"
+    deployment.write_text(f"llm:\n  max_concurrent_requests: {value}\n")
+    with pytest.raises(ConfigError, match="max_concurrent_requests"):
+        set_global_defaults(deployment)

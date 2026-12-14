@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import MagicMock, patch
 
@@ -15,6 +16,7 @@ boto3 = pytest.importorskip(
 )
 
 botocore_session = pytest.importorskip("botocore.session")
+errors = pytest.importorskip("botocore.exceptions")
 from botocore.validate import validate_parameters  # noqa: E402
 
 
@@ -351,6 +353,12 @@ class TestBedrockComplete:
             await provider.complete([{"role": "user", "content": "hello"}], json_mode=False)
 
 
+def _service_error(code: str, status: int) -> Exception:
+    return errors.ClientError(
+        {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "Converse"
+    )
+
+
 class TestBedrockErrorHandling:
     @pytest.mark.asyncio
     @patch("boto3.Session")
@@ -403,6 +411,51 @@ class TestBedrockErrorHandling:
             await provider.complete([{"role": "user", "content": "hello"}], json_mode=False)
 
         assert mock_client.converse.call_count == 5
+
+    @pytest.mark.parametrize(
+        ("error", "retryable"),
+        [
+            (errors.EndpointConnectionError(endpoint_url="https://example.invalid"), True),
+            (errors.ReadTimeoutError(endpoint_url="https://example.invalid"), True),
+            (_service_error("InternalServerException", 500), True),
+            (_service_error("BadGateway", 502), True),
+            (_service_error("ModelNotReadyException", 429), True),
+            (_service_error("RequestTimeout", 400), True),
+            (_service_error("Throttling", 400), True),
+            (_service_error("RequestLimitExceeded", 400), True),
+            (_service_error("SlowDown", 400), True),
+            (_service_error("ValidationException", 400), False),
+            (_service_error("AccessDeniedException", 403), False),
+        ],
+    )
+    async def test_limited_retries_release_slot_during_backoff(
+        self, error, retryable, monkeypatch, tmp_path
+    ):
+        from mira.llm.bedrock import BedrockProvider
+        from mira.llm.concurrency import request_slot
+
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+        with patch("boto3.Session") as session:
+            provider = BedrockProvider(_bedrock_config(max_concurrent_requests=1, max_retries=2))
+            client = session.return_value.client.return_value
+            client.converse.side_effect = [error, _mock_converse_response()]
+
+        backoffs = []
+
+        async def backoff(delay):
+            async with request_slot(1):
+                backoffs.append(client.converse.call_count)
+
+        provider._call_converse.retry.sleep = backoff
+        async with asyncio.timeout(5):
+            if retryable:
+                assert await provider.complete([], json_mode=False) == "response"
+            else:
+                with pytest.raises(LLMError):
+                    await provider.complete([], json_mode=False)
+        assert backoffs == ([1] if retryable else [])
+        assert client.converse.call_count == (2 if retryable else 1)
 
 
 class TestBedrockCompleteWithTools:
