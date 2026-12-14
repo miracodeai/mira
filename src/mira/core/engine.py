@@ -31,13 +31,19 @@ from mira.core.passes import (
     self_critique,
 )
 from mira.core.priority import rank_files
+from mira.core.python_calls import SOURCE_PASS, CheckedCall, check_python_calls
 from mira.core.threads import (
     resolve_verified_threads,
     short_thread_description,
     thread_severity,
     thread_title,
 )
-from mira.exceptions import MiraError, ResponseParseError, StructuredOutputError
+from mira.exceptions import (
+    MiraError,
+    ResponseParseError,
+    ReviewDeliveryError,
+    StructuredOutputError,
+)
 from mira.index.context import SourceFetcher, SourceSnippet, build_code_context
 from mira.index.manifests import _is_lockfile_path, is_manifest
 from mira.index.store import IndexStore
@@ -73,6 +79,7 @@ from mira.models import (
     build_review_stats,
 )
 from mira.providers.base import BaseProvider, CheckConclusion
+from mira.review_outcome import DeliveryReceipt, DeliveryStatus, ReviewOutcome
 from mira.security.secrets_scan import scan_secrets
 
 logger = logging.getLogger(__name__)
@@ -646,6 +653,21 @@ class ReviewEngine:
             logger.warning("Failed to finalize walkthrough placeholder: %s", exc)
 
     _CHECK_CONCLUSIONS: dict[str, tuple[CheckConclusion, str, str]] = {
+        "delivery_failed": (
+            "failure",
+            "Finding Delivery Failed",
+            "The review produced findings, but their delivery did not complete. See review details.",
+        ),
+        "delivery_partial": (
+            "neutral",
+            "Finding Delivery Incomplete",
+            "Some findings were delivered; others failed or could not be confirmed. See review details.",
+        ),
+        "delivery_unknown": (
+            "neutral",
+            "Finding Delivery Unconfirmed",
+            "Finding delivery could not be confirmed. See review details.",
+        ),
         "success": (
             "success",
             "Code Review Complete",
@@ -654,7 +676,7 @@ class ReviewEngine:
         "failure": (
             "failure",
             "Code Review Failed",
-            "The review stopped due to an unexpected error and did not produce findings.",
+            "The review did not complete successfully. Check review details for its recorded results.",
         ),
         "neutral": (
             "neutral",
@@ -690,6 +712,13 @@ class ReviewEngine:
         failed = len(result.failed_chunks)
         if failed and result.total_chunks and failed >= result.total_chunks:
             return "review_failed"
+        if result.outcome is not None:
+            if result.outcome.status == DeliveryStatus.PARTIAL:
+                return "delivery_partial"
+            if result.outcome.status == DeliveryStatus.FAILED or result.outcome.delivery_error:
+                return "delivery_failed"
+            if result.outcome.status == DeliveryStatus.UNKNOWN:
+                return "delivery_unknown"
         if failed or result.security_failures:
             return "incomplete"
         # Neutral only when a walkthrough was enabled AND generation was
@@ -725,6 +754,15 @@ class ReviewEngine:
         if result is None:
             return ""
         parts: list[str] = []
+        if result.outcome is not None:
+            outcome = result.outcome
+            drafted = str(outcome.drafted) if outcome.drafted is not None else "unrecorded"
+            parts.append(
+                f"Findings: {drafted} drafted · {outcome.retained} retained · "
+                f"{outcome.delivered} confirmed delivered · {outcome.failed} not delivered · "
+                f"{outcome.unknown} unconfirmed. Finding delivery: {outcome.status}. "
+                f"Review coverage: {outcome.coverage}."
+            )
         if result.incremental_since and result.pr_file_count:
             parts.append(
                 f"{result.pr_file_count} file{'s' if result.pr_file_count != 1 else ''} in PR"
@@ -888,6 +926,11 @@ class ReviewEngine:
         run_id = await self._start_check(pr_info)
         try:
             result = await self._review_pr(pr_info)
+        except ReviewDeliveryError as exc:
+            await self._finish_check(
+                pr_info, run_id, self._check_status_key(exc.result), exc.result
+            )
+            raise
         except BaseException:
             await self._finish_check(pr_info, run_id, "failure", None)
             raise
@@ -917,7 +960,12 @@ class ReviewEngine:
             try:
                 assert self.provider is not None
                 return await resolve_verified_threads(
-                    self.provider, self.llm, pr_info, self.bot_name, self.dry_run
+                    self.provider,
+                    self.llm,
+                    pr_info,
+                    self.bot_name,
+                    self.dry_run,
+                    custom_instructions=self.config.review.custom_instructions,
                 )
             except Exception as exc:
                 logger.warning("Thread resolution failed, continuing: %s", exc)
@@ -1346,6 +1394,10 @@ class ReviewEngine:
         )
 
         posted_comment_ids: list[int] = []
+        delivery_error: BaseException | None = None
+        result.delivery = DeliveryReceipt(
+            len(result.comments), tracked=False, attempted=not self.dry_run
+        )
         if result.comments:
             if self.dry_run:
                 logger.info(
@@ -1354,9 +1406,12 @@ class ReviewEngine:
                     pr_info.url,
                 )
             else:
-                posted_comment_ids = (
-                    await self.provider.post_review(pr_info, result, bot_name=self.bot_name) or []
-                )
+                try:
+                    ids = await self.provider.post_review(pr_info, result, bot_name=self.bot_name)
+                    if isinstance(ids, list):
+                        posted_comment_ids = ids
+                except BaseException as exc:
+                    delivery_error = exc
         elif result.failed_chunks:
             logger.warning(
                 "Review incomplete for PR %s: %d of %d chunk(s) failed; "
@@ -1369,6 +1424,34 @@ class ReviewEngine:
             logger.info("No code suggestions for PR %s", pr_info.url)
 
         result.thread_decisions = thread_decisions
+
+        delivery = result.delivery or DeliveryReceipt(len(result.comments), tracked=False)
+        if isinstance(delivery_error, _asyncio.CancelledError):
+            delivery = delivery.interrupted_copy()
+        result.delivery = delivery
+        for index, comment_id in enumerate(posted_comment_ids[: len(result.comments)]):
+            delivery.set_comment_id(index, comment_id)
+        posted_comment_ids = delivery.comment_ids
+        failed = len(result.failed_chunks)
+        coverage = (
+            "skipped"
+            if result.skipped_reason
+            else "failed"
+            if failed and result.total_chunks and failed >= result.total_chunks
+            else "incomplete"
+            if failed or result.security_failures
+            else "complete"
+        )
+        result.outcome = ReviewOutcome(
+            result.drafted_count,
+            len(result.comments),
+            delivery.delivered,
+            delivery.failed,
+            delivery.unknown,
+            delivery.status,
+            coverage,
+            delivery_error is not None,
+        )
 
         try:
             import json as _json
@@ -1400,9 +1483,10 @@ class ReviewEngine:
                 author=pr_info.author,
                 author_avatar_url=pr_info.author_avatar_url,
                 reviewed_paths=reviewed_paths_json,
+                outcome_json=result.outcome.to_json(),
             )
-            # Persist each comment Mira posted so the dashboard can show the
-            # actual review conversation, not just aggregate counts.
+            # Persist retained findings, including intended comments whose delivery
+            # failed or is unconfirmed; the event outcome carries the receipt.
             store.add_review_comments(
                 review_event.id,
                 pr_info.number,
@@ -1468,6 +1552,11 @@ class ReviewEngine:
                 logger.debug("Failed to persist review progress: %s", progress_err)
         except Exception as exc:
             logger.debug("Failed to record review event: %s", exc)
+
+        if delivery_error is not None:
+            if not isinstance(delivery_error, Exception):
+                raise delivery_error
+            raise ReviewDeliveryError(result) from delivery_error
 
         # Anchor the SHA even on zero-finding rounds; without it round 2 has
         # nothing to compare against and falls back to a full review.
@@ -1658,11 +1747,16 @@ class ReviewEngine:
                 logger.warning("Walkthrough generation failed, skipping: %s", exc)
                 return None
 
+        python_source: tuple[SourceFetcher, set[str]] | None = None
+        verify_python = (
+            self.config.review.python_call_verification and self.config.review.code_context
+        )
         snippets: set[SourceSnippet] | None = None
         if self.config.review.self_critique and self.config.review.code_context:
             snippets = set()
 
         async def _build_context() -> str:
+            nonlocal python_source
             if local_snapshot is not None or not self.config.review.code_context:
                 return ""
             try:
@@ -1698,7 +1792,9 @@ class ReviewEngine:
                     # (indexed or not), so the reviewer tools are available on indexed repos too.
                     tree_paths: set[str] | None = None
                     if source_fetcher is not None and (
-                        self.config.review.agentic_tools or not index_has_data_for_changed
+                        self.config.review.agentic_tools
+                        or not index_has_data_for_changed
+                        or (verify_python and pr_info.head_sha)
                     ):
                         self._agentic_source_fetcher = source_fetcher
                         if hasattr(self.provider, "get_repo_tree"):
@@ -1709,6 +1805,8 @@ class ReviewEngine:
                             except Exception as exc:
                                 logger.debug("Repo tree fetch failed: %s", exc)
                         self._agentic_repo_tree = sorted(tree_paths) if tree_paths else []
+                        if verify_python and pr_info.head_sha and tree_paths:
+                            python_source = source_fetcher, tree_paths
 
                     if not index_has_data_for_changed and source_fetcher is not None:
                         try:
@@ -1813,6 +1911,38 @@ class ReviewEngine:
             provider=self.llm,
         )
 
+        checked_calls: list[CheckedCall] = []
+        if verify_python and (local_snapshot is not None or len(chunks) > 1):
+            if local_snapshot is not None:
+                python_source = local_snapshot, local_snapshot.tree_paths()
+            if python_source is not None:
+                # Keep the checker on lines visible to the ordinary reviewer.
+                full_files = {f.path: f for f in expanded}
+                chunk_by_path = {
+                    f.path: idx
+                    for idx, chunk in enumerate(chunks)
+                    for f in chunk.files
+                    if f == full_files[f.path]
+                }
+                fetcher, tree_paths = python_source
+                try:
+                    checked_calls = await _asyncio.wait_for(
+                        check_python_calls(
+                            diff_text,
+                            chunk_by_path,
+                            tree_paths,
+                            fetcher,
+                            unchanged_importers=(
+                                local_snapshot.unchanged_importers
+                                if local_snapshot is not None
+                                else None
+                            ),
+                        ),
+                        timeout=5,
+                    )
+                except Exception as exc:
+                    logger.debug("Python call verification unavailable: %s", exc)
+
         learned_rules: list[str] = []
         custom_rules: list[dict[str, str]] = []
         try:
@@ -1893,13 +2023,28 @@ class ReviewEngine:
                     chunk_history = {
                         f.path: file_history[f.path] for f in chunk.files if f.path in file_history
                     }
+                    chunk_paths = {f.path for f in chunk.files}
+                    bindings = [
+                        f"- `{c.caller}:{c.line}` → `{c.callee}:{c.signature_line}`"
+                        f" ({'binding fails' if c.error else 'binding succeeds'})"
+                        for c in checked_calls
+                        if c.caller in chunk_paths or c.callee in chunk_paths
+                    ]
+                    chunk_context = code_context_block
+                    if bindings:
+                        chunk_context += (
+                            "\n\n### Independently checked Python call bindings\n"
+                            "Mira handles signature binding for the exact call pairs below. "
+                            "Review other behavior as usual and avoid duplicate binding findings.\n"
+                            + "\n".join(bindings)
+                        )
                     messages = build_review_prompt(
                         files=chunk.files,
                         config=self.config,
                         pr_title=pr_title,
                         pr_description=pr_description,
                         existing_comments=base_existing or None,
-                        code_context=code_context_block,
+                        code_context=chunk_context,
                         learned_rules=learned_rules or None,
                         custom_rules=custom_rules or None,
                         file_history=chunk_history or None,
@@ -2118,6 +2263,7 @@ class ReviewEngine:
                 security_llm=self.security_llm,
                 agentic_executor_factory=_security_executor_factory,
                 max_hops=self.config.review.agentic_max_hops,
+                custom_instructions=self.config.review.custom_instructions,
             )
             if self.config.review.security_pass
             else _asyncio.sleep(0, result=[])
@@ -2158,6 +2304,7 @@ class ReviewEngine:
                 existing_packages,
                 pr_title,
                 indexing_llm=self.indexing_llm,
+                custom_instructions=self.config.review.custom_instructions,
             )
             if manifest_files
             else _asyncio.sleep(0, result=[])
@@ -2254,7 +2401,16 @@ class ReviewEngine:
         failed_path_set = set(failed_paths)
         reviewed_paths = [p for p in selected_paths if p not in failed_path_set]
 
-        all_comments = [classify_severity(c) for c in all_comments]
+        verified_comments = [comment for call in checked_calls if (comment := call.comment())]
+        if checked_calls:
+            audit.append(
+                {
+                    "stage": SOURCE_PASS,
+                    "checked": len(checked_calls),
+                    "count": len(verified_comments),
+                }
+            )
+        all_comments = verified_comments + [classify_severity(c) for c in all_comments]
 
         final_comments = filter_noise(
             all_comments,
@@ -2279,7 +2435,8 @@ class ReviewEngine:
         # filter can't, since confidence scores are LLM-generated too. Pass
         # the team's documented preferences so the critic doesn't strip
         # findings that enforce them as "style nits".
-        if final_comments and self.config.review.self_critique:
+        critique_candidates = [c for c in final_comments if c.source_pass != SOURCE_PASS]
+        if critique_candidates and self.config.review.self_critique:
             # A dependency finding can land on a manifest that lost the size
             # cull and so isn't in `filtered`. The critic grades on the hunk
             # covering a comment; with no hunk it reads as "unsupported" and
@@ -2287,9 +2444,9 @@ class ReviewEngine:
             _selected = {f.path for f in filtered}
             critique_files = filtered + [f for f in manifest_candidates if f.path not in _selected]
             try:
-                final_comments = await self_critique(
+                critiqued = await self_critique(
                     self.llm,
-                    final_comments,
+                    critique_candidates,
                     learned_rules=learned_rules or None,
                     custom_rules=custom_rules or None,
                     indexing_llm=self.indexing_llm,
@@ -2299,6 +2456,13 @@ class ReviewEngine:
                     audit=audit,
                     held_back=held_back,
                 )
+                if len(critique_candidates) == len(final_comments):
+                    final_comments = critiqued
+                else:
+                    proved = [c for c in final_comments if c.source_pass == SOURCE_PASS]
+                    final_comments = sorted(
+                        proved + critiqued, key=lambda c: (c.severity, c.confidence), reverse=True
+                    )
             except Exception as exc:
                 logger.warning("Self-critique pass failed, keeping original comments: %s", exc)
 
@@ -2327,6 +2491,7 @@ class ReviewEngine:
                         pr_description,
                         fallback=original_summary,
                         indexing_llm=self.indexing_llm,
+                        custom_instructions=self.config.review.custom_instructions,
                     )
                 except Exception as exc:
                     logger.warning("Summary regeneration failed, using original: %s", exc)
@@ -2354,6 +2519,7 @@ class ReviewEngine:
                     pr_title,
                     pr_description,
                     indexing_llm=self.indexing_llm,
+                    custom_instructions=self.config.review.custom_instructions,
                 )
             except Exception as exc:
                 logger.warning("PR summary generation failed: %s", exc)
@@ -2361,6 +2527,7 @@ class ReviewEngine:
 
         return ReviewResult(
             comments=final_comments,
+            drafted_count=len(all_comments),
             key_issues=all_key_issues,
             summary=summary,
             pr_summary_block=pr_summary_block,

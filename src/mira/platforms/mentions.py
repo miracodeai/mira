@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from mira.platforms.webhook_skips import SkipReason
+
 
 def mention_names(bot_name: str, bot_identity: str | None) -> list[str]:
     """The handles to match: the configured name plus the real identity."""
@@ -43,7 +45,11 @@ def command_after_mention(text: str, names: list[str]) -> str:
 
 
 def author_is_filtered(login: str, allowed: list[str], blocked: list[str]) -> bool:
-    """True if `login` should be skipped for auto-review.
+    return author_filter_reason(login, allowed, blocked) is not None
+
+
+def author_filter_reason(login: str, allowed: list[str], blocked: list[str]) -> SkipReason | None:
+    """Why `login` should be skipped for auto-review, if applicable.
 
     Precedence (matches GitHub issue #180):
       - empty `login` → never filtered (no sender info → let the
@@ -55,8 +61,10 @@ def author_is_filtered(login: str, allowed: list[str], blocked: list[str]) -> bo
         is not in it → filtered.
     """
     if not login:
-        return False
+        return None
     variants = {login, login.removesuffix("[bot]")}
     if any(v in blocked for v in variants):
-        return True
-    return bool(allowed and not any(v in allowed for v in variants))
+        return SkipReason.BLOCKED
+    if allowed and not any(v in allowed for v in variants):
+        return SkipReason.NOT_ALLOWED
+    return None

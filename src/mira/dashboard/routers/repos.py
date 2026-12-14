@@ -122,12 +122,15 @@ async def sync_repos(request: Request) -> dict:
     # user data. Require positive confirmation before pruning.
     removed = 0
     if installations_reachable and actual_repos:
+        # Startup sync precedes the uninstall prompt. Keep the mapping until
+        # the admin decides whether to erase this installation's history.
+        pending = {iid for iid, _ in _api._app_db.list_pending_uninstalls()}
         for db_repo in _api._app_db.list_repos():
             # This sync only reconciles GitHub installations — leave GitLab rows alone.
-            if db_repo.platform != "github":
+            if db_repo.platform != "github" or db_repo.installation_id in pending:
                 continue
             if (db_repo.owner, db_repo.repo) not in actual_repos:
-                _api._app_db.delete_repo(db_repo.owner, db_repo.repo, platform=db_repo.platform)
+                _api._app_db.unregister_repo(db_repo.owner, db_repo.repo, platform=db_repo.platform)
                 removed += 1
 
     return {

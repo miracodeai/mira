@@ -45,6 +45,20 @@ def _patch(handler):
     return patch("mira.providers.forgejo.httpx.AsyncClient", lambda *a, **k: _FakeClient(handler))
 
 
+def _compare_pr(subpath="") -> PRInfo:
+    return PRInfo(
+        title="Example",
+        description="",
+        base_branch="main",
+        head_branch="feature",
+        url=f"https://git.acme.test{subpath}/alice/private-repo/pulls/1",
+        number=1,
+        owner="alice",
+        repo="private-repo",
+        platform="forgejo",
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("subpath", ["", "/forgejo"])
 async def test_compare_diff_sends_token_to_configured_instance(monkeypatch, subpath):
@@ -60,17 +74,7 @@ async def test_compare_diff_sends_token_to_configured_instance(monkeypatch, subp
         response.text = "diff --git a/file b/file"
         return response
 
-    pr = PRInfo(
-        title="Example",
-        description="",
-        base_branch="main",
-        head_branch="feature",
-        url=f"https://git.acme.test{subpath}/alice/private-repo/pulls/1",
-        number=1,
-        owner="alice",
-        repo="private-repo",
-        platform="forgejo",
-    )
+    pr = _compare_pr(subpath)
     try:
         with _patch(handler):
             diff = await ForgejoProvider("dummy-token").get_compare_diff(pr, "base", "head")
@@ -84,6 +88,28 @@ async def test_compare_diff_sends_token_to_configured_instance(monkeypatch, subp
         ]
     finally:
         profiles._load.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 500])
+async def test_compare_diff_raises_on_http_failure(status):
+    def handler(method, url, **kw):
+        return _FakeResp(status=status)
+
+    with _patch(handler), pytest.raises(ProviderError, match=str(status)):
+        await ForgejoProvider("tok").get_compare_diff(_compare_pr(), "base", "head")
+
+
+@pytest.mark.asyncio
+async def test_compare_diff_preserves_empty_success():
+    with _patch(lambda *a, **kw: _FakeResp(status=200)):
+        assert await ForgejoProvider("tok").get_compare_diff(_compare_pr(), "base", "head") == ""
+
+
+@pytest.mark.asyncio
+async def test_compare_diff_skips_identical_shas():
+    with _patch(lambda *a, **kw: pytest.fail("unexpected compare request")):
+        assert await ForgejoProvider("tok").get_compare_diff(_compare_pr(), "head", "head") == ""
 
 
 class TestGetRepoPermission:

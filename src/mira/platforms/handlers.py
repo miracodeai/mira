@@ -18,11 +18,13 @@ from mira.core.review_status import tracker as review_tracker
 from mira.dashboard.models_config import llm_config_for
 from mira.index.store import IndexStore
 from mira.llm import create_llm
+from mira.llm.prompts.operator import with_operator_instructions
 from mira.llm.prompts.review import build_conversation_prompt
 from mira.llm.tool_schemas import SUBMIT_THREAD_REPLY_TOOL
 from mira.llm.utils import strip_code_fences, strip_think_blocks
 from mira.platforms.command_policy import is_command_allowed
 from mira.platforms.mentions import strip_mentions
+from mira.platforms.webhook_skips import SkipCallback, SkipReason, noop_skip
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +108,7 @@ async def run_pr_review(
     bot_name: str,
     platform: str = "github",
     pr_title: str = "",
+    on_skip: SkipCallback = noop_skip,
 ) -> None:
     """Platform-neutral review core: review a PR/MR and post the result.
 
@@ -118,6 +121,7 @@ async def run_pr_review(
     # Atomically claim the slot — avoids stacking redundant runs when
     # two concurrent webhooks arrive. Returns False if already reviewing.
     if not review_tracker.try_start(repo_full, number, pr_title, pr_url):
+        on_skip(SkipReason.BUSY)
         logger.info("Review already in progress for %s, skipping", pr_url)
         return
 
@@ -178,6 +182,8 @@ async def run_pr_review(
         "key_issues": len(result.key_issues),
         "severities": {sev.name.lower(): n for sev, n in stats.items()},
     }
+    if result.outcome is not None:
+        event_data["outcome"] = json.loads(result.outcome.to_json())
     await dispatch_event(REVIEW_COMPLETED, event_data)
     if any(sev >= Severity.WARNING for sev in stats):
         await dispatch_event(REVIEW_HIGH_SEVERITY, event_data)
@@ -195,6 +201,7 @@ async def run_pr_command(
     platform: str = "github",
     pr_title: str = "",
     user_id: int | str | None = None,
+    on_skip: SkipCallback = noop_skip,
 ) -> None:
     """Platform-neutral handler for an @-mention command on a PR/MR.
 
@@ -214,6 +221,8 @@ async def run_pr_command(
         repo=repo,
         user_id=user_id,
     ):
+        if command in {"review", "review_rest"}:
+            on_skip(SkipReason.DENIED)
         return
 
     # Pause/resume/reject have dedicated handlers; never fall through to a
@@ -243,6 +252,7 @@ async def run_pr_command(
 
         progress = _app_db.get_pr_review_progress(owner, repo, number, platform=platform)
         if not progress or not progress.skipped_paths:
+            on_skip(SkipReason.NO_REMAINING)
             pr_info_for_reply = await provider.get_pr_info(pr_url)
             await provider.post_comment(
                 pr_info_for_reply,
@@ -260,6 +270,7 @@ async def run_pr_command(
         )
         engine._review_only_paths = set(progress.skipped_paths)  # type: ignore[attr-defined]
         if not review_tracker.try_start(repo_full, number, pr_title, pr_url):
+            on_skip(SkipReason.BUSY)
             logger.info("Review already in progress for %s, skipping", pr_url)
             return
         logger.info(
@@ -281,6 +292,7 @@ async def run_pr_command(
             security_llm=security_llm,
         )
         if not review_tracker.try_start(repo_full, number, pr_title, pr_url):
+            on_skip(SkipReason.BUSY)
             logger.info("Review already in progress for %s, skipping", pr_url)
             return
         logger.info("Re-review triggered for %s by @%s", pr_url, actor)
@@ -298,6 +310,7 @@ async def run_pr_command(
             diff_text=diff_text,
             pr_title=pr_info.title,
             pr_description=pr_info.description,
+            custom_instructions=config.review.custom_instructions,
         )
         response = await llm.complete(messages, json_mode=False)
         await provider.post_comment(pr_info, f"> @{actor} asked: {question}\n\n{response}")
@@ -347,7 +360,9 @@ async def run_thread_reply(
     # free-form JSON. The provider's tenacity decorator retries transient fails.
     try:
         raw = await llm.complete_with_tools(
-            messages=[{"role": "user", "content": prompt}],
+            messages=with_operator_instructions(
+                [{"role": "user", "content": prompt}], config.review.custom_instructions
+            ),
             tools=[SUBMIT_THREAD_REPLY_TOOL],
             temperature=0.0,
         )
@@ -510,7 +525,9 @@ async def run_pr_merged_learning(
                 from mira.dashboard.models_config import llm_config_for
 
                 indexing_llm = create_llm(llm_config_for("indexing", config.llm))
-                llm_rules = await synthesize_from_human_reviews(store, indexing_llm)
+                llm_rules = await synthesize_from_human_reviews(
+                    store, indexing_llm, include_author_metadata=config.llm.include_author_metadata
+                )
             except Exception as exc:
                 logger.warning("LLM rule synthesis failed for %s: %s", pr_url, exc)
     finally:
