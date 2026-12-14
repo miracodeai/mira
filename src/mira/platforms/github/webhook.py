@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 from mira.config import load_config
 from mira.index.indexer import _should_index
-from mira.index.store import IndexStore
+from mira.index.store import IndexStore, rename_repo_index
 from mira.models import PRInfo
 from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
 from mira.platforms.command_policy import is_command_allowed
@@ -35,12 +35,13 @@ from mira.platforms.handlers import (
 )
 from mira.platforms.index_handlers import _get_app_db, run_incremental_index
 from mira.platforms.mentions import (
-    author_is_filtered,
+    author_filter_reason,
     command_after_mention,
     has_mention,
     mention_names,
     strip_mentions,
 )
+from mira.platforms.webhook_skips import SkipCallback, SkipReason, noop_skip, skip_recorder
 from mira.providers import create_provider
 
 logger = logging.getLogger(__name__)
@@ -463,12 +464,14 @@ async def dispatch_github_event(
     app_auth: GitHubAppAuth,
     bot_name: str,
     background_tasks: TaskScheduler,
+    delivery_id: str = "",
 ) -> str:
     """Route a verified GitHub webhook to a handler. Returns a status string.
 
     Mirrors ``dispatch_gitlab_event`` — self-authored events are ignored to
     avoid review loops.
     """
+    on_skip = skip_recorder(background_tasks, "github", event, payload, delivery_id)
     action = payload.get("action", "")
     cfg = load_config()
 
@@ -483,6 +486,8 @@ async def dispatch_github_event(
     if event == "pull_request_review" and action == "submitted":
         if payload.get("sender", {}).get("login", "") != f"{bot_name}[bot]":
             background_tasks.add_task(handle_pull_request_review, payload, app_auth, bot_name)
+        else:
+            on_skip(SkipReason.BOT)
         return "processing"
 
     if (
@@ -491,6 +496,7 @@ async def dispatch_github_event(
         and payload.get("pull_request", {}).get("merged")
     ):
         if payload.get("sender", {}).get("login", "") == f"{bot_name}[bot]":
+            on_skip(SkipReason.BOT)
             return "ignored"
         background_tasks.add_task(handle_pr_merged, payload, app_auth, bot_name)
         return "processing"
@@ -499,6 +505,7 @@ async def dispatch_github_event(
         sender = payload.get("sender", {}).get("login", "")
         if sender == f"{bot_name}[bot]":
             logger.debug("Ignoring pull_request event from self (%s)", sender)
+            on_skip(SkipReason.BOT)
             return "ignored"
 
         # Opt out of per-push reviews: only open/reopen auto-review, later
@@ -509,13 +516,16 @@ async def dispatch_github_event(
                 payload.get("repository", {}).get("full_name", "?"),
                 payload.get("pull_request", {}).get("number", 0),
             )
+            on_skip(SkipReason.SYNC)
             return "ignored"
 
         owner = payload.get("repository", {}).get("owner", {}).get("login", "?")
         repo = payload.get("repository", {}).get("name", "?")
         number = payload.get("pull_request", {}).get("number", 0)
 
-        if author_is_filtered(sender, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+        if reason := author_filter_reason(
+            sender, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+        ):
             logger.info(
                 "PR %s/%s#%s skipped — author %s filtered by author filter",
                 owner,
@@ -523,6 +533,7 @@ async def dispatch_github_event(
                 number,
                 sender,
             )
+            on_skip(reason)
             return "ignored"
 
         # Destination-branch gate: a deployment can scope auto-review to
@@ -537,18 +548,21 @@ async def dispatch_github_event(
                 number,
                 base_branch,
             )
+            on_skip(SkipReason.BASE_BRANCH)
             return "ignored"
 
         names = mention_names(bot_name, await app_auth.get_bot_identity())
         pr_body = payload.get("pull_request", {}).get("body", "") or ""
         if any(re.search(rf"@{re.escape(n)}[ \t]+ignore\b", pr_body, re.IGNORECASE) for n in names):
             logger.info("PR ignored via @%s ignore in description", bot_name)
+            on_skip(SkipReason.IGNORE)
             return "ignored"
         pr_labels = payload.get("pull_request", {}).get("labels", [])
         if any(lbl.get("name") == PAUSE_LABEL for lbl in pr_labels):
             logger.info("PR paused via %s label", PAUSE_LABEL)
+            on_skip(SkipReason.PAUSED)
             return "paused"
-        background_tasks.add_task(handle_pull_request, payload, app_auth, bot_name)
+        background_tasks.add_task(handle_pull_request, payload, app_auth, bot_name, on_skip=on_skip)
         return "processing"
 
     if event == "issue_comment" and action == "created":
@@ -557,6 +571,7 @@ async def dispatch_github_event(
         comment_user_type = payload.get("comment", {}).get("user", {}).get("type", "")
         if comment_user_type == "Bot" or comment_user == f"{bot_name}[bot]":
             logger.debug("Ignoring comment from bot (%s)", comment_user)
+            on_skip(SkipReason.BOT)
             return "ignored"
         names = mention_names(bot_name, await app_auth.get_bot_identity())
         if "pull_request" in payload.get("issue", {}) and has_mention(comment_body, names):
@@ -566,8 +581,15 @@ async def dispatch_github_event(
                     handle_pause_resume, payload, app_auth, bot_name, cmd_word
                 )
                 return "processing"
-            background_tasks.add_task(handle_comment, payload, app_auth, bot_name)
+            background_tasks.add_task(handle_comment, payload, app_auth, bot_name, on_skip=on_skip)
             return "processing"
+
+        on_skip(
+            SkipReason.NO_MENTION
+            if "pull_request" in payload.get("issue", {})
+            else SkipReason.NOT_PR
+        )
+        return "ignored"
 
     if event == "pull_request_review_comment" and action == "created":
         rc_body = payload.get("comment", {}).get("body", "")
@@ -575,11 +597,15 @@ async def dispatch_github_event(
         rc_user_type = payload.get("comment", {}).get("user", {}).get("type", "")
         if rc_user_type == "Bot" or rc_user == f"{bot_name}[bot]":
             logger.debug("Ignoring review comment from bot (%s)", rc_user)
+            on_skip(SkipReason.BOT)
             return "ignored"
         names = mention_names(bot_name, await app_auth.get_bot_identity())
         if has_mention(rc_body, names):
             background_tasks.add_task(handle_thread_reject, payload, app_auth, bot_name)
             return "processing"
+
+        on_skip(SkipReason.NO_MENTION)
+        return "ignored"
 
     if event == "installation" and action == "created":
         background_tasks.add_task(handle_installation, payload, app_auth, bot_name)
@@ -593,18 +619,30 @@ async def dispatch_github_event(
     if event == "installation_repositories" and action == "removed":
         background_tasks.add_task(handle_repos_removed, payload, app_auth, bot_name)
         return "processing"
+    if event == "repository" and action == "renamed":
+        background_tasks.add_task(handle_repo_renamed, payload, app_auth, bot_name)
+        return "processing"
 
     if event == "push":
         ref = payload.get("ref", "")
         default_branch = payload.get("repository", {}).get("default_branch", "main")
         if ref == f"refs/heads/{default_branch}":
             sender = payload.get("sender", {}).get("login", "")
-            if author_is_filtered(sender, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+            if reason := author_filter_reason(
+                sender, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+            ):
                 logger.info("push to %s skipped — author %s filtered", ref, sender)
+                on_skip(reason)
                 return "ignored"
-            background_tasks.add_task(handle_push_index, payload, app_auth, bot_name)
+            background_tasks.add_task(
+                handle_push_index, payload, app_auth, bot_name, on_skip=on_skip
+            )
             return "processing"
 
+        on_skip(SkipReason.DEFAULT_BRANCH)
+        return "ignored"
+
+    on_skip(SkipReason.EVENT)
     return "ignored"
 
 
@@ -612,6 +650,7 @@ async def handle_pull_request(
     payload: dict[str, Any],
     app_auth: GitHubAppAuth,
     bot_name: str,
+    on_skip: SkipCallback = noop_skip,
 ) -> None:
     """Handle a pull_request event by running a full review."""
     installation_id: int = payload.get("installation", {}).get("id", 0)
@@ -642,6 +681,7 @@ async def handle_pull_request(
             pr_url,
             is_private,
             bot_name,
+            on_skip=on_skip,
             pr_title=pr.get("title", ""),
         )
     except Exception as exc:
@@ -659,6 +699,7 @@ async def handle_comment(
     payload: dict[str, Any],
     app_auth: GitHubAppAuth,
     bot_name: str,
+    on_skip: SkipCallback = noop_skip,
 ) -> None:
     """Handle an issue_comment event mentioning the bot."""
     installation_id: int = payload.get("installation", {}).get("id", 0)
@@ -687,6 +728,7 @@ async def handle_comment(
             bot_name,
             pr_title=payload["issue"].get("title", ""),
             user_id=payload["comment"]["user"].get("id"),
+            on_skip=on_skip,
         )
     except Exception:
         logger.exception("Error handling comment event")
@@ -1071,6 +1113,8 @@ async def handle_repos_removed(
     bot_name: str,
 ) -> None:
     """Handle installation_repositories.removed — remove specific repos."""
+    import asyncio
+
     repos = payload.get("repositories_removed", [])
     logger.info("handle_repos_removed: removing %d repos", len(repos))
 
@@ -1081,10 +1125,42 @@ async def handle_repos_removed(
             if "/" not in full_name:
                 continue
             owner, repo = full_name.split("/", 1)
-            app_db.delete_repo(owner, repo)
+            await asyncio.to_thread(app_db.delete_repo, owner, repo)
             logger.info("Removed repo %s", full_name)
     except Exception:
         logger.exception("Error handling repos_removed")
+
+
+async def handle_repo_renamed(
+    payload: dict[str, Any],
+    app_auth: GitHubAppAuth,
+    bot_name: str,
+) -> None:
+    """Handle repository.renamed — move the repo's stored data to its new name."""
+    repository = payload.get("repository", {})
+    owner = repository.get("owner", {}).get("login", "")
+    new = repository.get("name", "")
+    old = payload.get("changes", {}).get("repository", {}).get("name", {}).get("from", "")
+    if not (owner and old and new) or old == new:
+        return
+    # Index first: the registry decides which name the dashboard resolves. Each step
+    # is one transaction; a failed registry step moves the index back, so the repo's
+    # data never ends up split across both names.
+    try:
+        rename_repo_index(owner, old, new)
+    except Exception:
+        logger.exception("Error renaming index %s/%s -> %s; nothing moved", owner, old, new)
+        return
+    try:
+        _get_app_db().rename_repo(owner, old, new)
+    except Exception:
+        logger.exception("Error renaming repo %s/%s -> %s; moving index back", owner, old, new)
+        try:
+            rename_repo_index(owner, new, old)
+        except Exception:
+            logger.exception("Could not move index for %s/%s back to %s", owner, new, old)
+        return
+    logger.info("Renamed repo %s/%s -> %s/%s", owner, old, owner, new)
 
 
 async def handle_repos_added(
@@ -1132,6 +1208,7 @@ async def handle_push_index(
     payload: dict[str, Any],
     app_auth: GitHubAppAuth,
     bot_name: str,
+    on_skip: SkipCallback = noop_skip,
 ) -> None:
     """Handle push to default branch — incremental index of changed files.
 
@@ -1161,6 +1238,7 @@ async def handle_push_index(
                 repo_name,
                 repo_record.status if repo_record else "not registered",
             )
+            on_skip(SkipReason.INDEX_STATUS)
             return
 
         # Extract changed and removed paths from commits
@@ -1176,6 +1254,7 @@ async def handle_push_index(
 
         if not changed_paths and not removed_paths:
             logger.debug("Push to %s/%s had no file changes", owner, repo_name)
+            on_skip(SkipReason.NO_CHANGES)
             return
 
         await run_incremental_index(

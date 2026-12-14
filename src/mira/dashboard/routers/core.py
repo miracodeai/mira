@@ -19,6 +19,7 @@ from mira.dashboard.api import (
     _period_to_since,
     router,
 )
+from mira.dashboard.db import WebhookSkip
 from mira.index.store import IndexStore
 
 
@@ -128,6 +129,12 @@ def list_activity(limit: int = 200, repo: str = "", q: str = "") -> ActivityResp
     the recent-500 feed. Matching timestamp ties use ascending event IDs.
     """
     return _queries.collect_activity(_api._app_db.list_repos(), limit=limit, repo=repo, q=q)
+
+
+@router.get("/api/activity/skipped-webhooks")
+def list_webhook_skips() -> list[WebhookSkip]:
+    """Recent skip decisions, including repositories with no reviews or index."""
+    return _api._app_db.list_webhook_skips()
 
 
 @router.get("/api/stats", response_model=OrgStatsModel)

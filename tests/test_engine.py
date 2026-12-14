@@ -32,6 +32,7 @@ from mira.models import (
     PRInfo,
     ReviewChunk,
     ReviewComment,
+    ReviewResult,
     Severity,
     UnresolvedThread,
     WalkthroughConfidenceScore,
@@ -151,7 +152,13 @@ def mock_provider(sample_diff_text: str) -> AsyncMock:
         repo="repo",
     )
     provider.get_pr_diff.return_value = sample_diff_text
-    provider.post_review = AsyncMock()
+
+    async def acknowledge_review(_info: PRInfo, result: ReviewResult, **_kwargs) -> list[int]:
+        receipt = result.begin_delivery()
+        receipt.acknowledge(*range(len(result.comments)))
+        return [0] * len(result.comments)
+
+    provider.post_review = AsyncMock(side_effect=acknowledge_review)
     provider.post_comment = AsyncMock()
     provider.find_bot_comment = AsyncMock(return_value=None)
     provider.update_comment = AsyncMock()
@@ -2044,6 +2051,34 @@ class TestIncrementalDiff:
         assert captured["diff_text"] == "INCR"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("compare_failed", [True, False])
+    async def test_round_2_reuses_full_diff_only_on_compare_failure(
+        self, monkeypatch, caplog, compare_failed
+    ):
+        from mira.models import ReviewResult
+
+        provider = self._provider_with_threads_and_compare([self._make_thread()], incremental="")
+        if compare_failed:
+            provider.get_compare_diff.side_effect = ProviderError("compare returned 404")
+        db = MagicMock()
+        db.get_last_reviewed_sha.return_value = "OLD_SHA"
+        db.get_repo.return_value = None
+        monkeypatch.setattr("mira.dashboard.api._app_db", db)
+        engine = ReviewEngine(
+            config=MiraConfig(), llm=AsyncMock(), provider=provider, bot_name="mira"
+        )
+        review = AsyncMock(return_value=ReviewResult())
+        monkeypatch.setattr(engine, "_review_diff_internal", review)
+
+        result = await engine.review_pr("https://github.com/o/r/pull/1")
+
+        provider.get_pr_diff.assert_awaited_once()
+        provider.get_compare_diff.assert_awaited_once()
+        assert review.await_args.args[0] == ("FULL" if compare_failed else "")
+        assert result.incremental_since == ""
+        assert ("falling back to full diff" in caplog.text) == compare_failed
+
+    @pytest.mark.asyncio
     async def test_round_2_falls_back_to_full_diff_when_no_sha(self, monkeypatch):
         """Missing last_reviewed_sha → no incremental fetch, full diff used.
         Backward compat for PRs that existed before the feature shipped."""
@@ -3299,7 +3334,11 @@ class TestIncrementalWalkthroughScope:
         assert result.key_issues == []
 
         details = provider.finish_check_run.call_args.kwargs["details"]
-        assert details == "2 files in PR · 1 reviewed in this push"
+        assert details == (
+            "Findings: unrecorded drafted · 0 retained · 0 confirmed delivered · "
+            "0 not delivered · 0 unconfirmed. Finding delivery: complete. "
+            "Review coverage: complete. · 2 files in PR · 1 reviewed in this push"
+        )
 
     @pytest.mark.asyncio
     async def test_round_1_describes_the_reviewed_diff(self, monkeypatch):

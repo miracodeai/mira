@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC
@@ -73,6 +73,25 @@ CREATE TABLE IF NOT EXISTS repos (
     -- '' = never set, treated as inherit.
     base_branch_policy TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (platform, owner, repo)
+);
+
+CREATE TABLE IF NOT EXISTS webhook_skips (
+    id INTEGER PRIMARY KEY,
+    created_at DOUBLE PRECISION NOT NULL,
+    platform TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    pr_number INTEGER,
+    event TEXT NOT NULL,
+    filter_name TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    delivery_hash TEXT,
+    installation_id BIGINT,
+    UNIQUE (platform, repository, delivery_hash)
+);
+
+CREATE TABLE IF NOT EXISTS webhook_skip_deletions (
+    scope_hash TEXT PRIMARY KEY,
+    deleted_at DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -248,6 +267,25 @@ CREATE TABLE IF NOT EXISTS repos (
     PRIMARY KEY (platform, owner, repo)
 );
 
+CREATE TABLE IF NOT EXISTS webhook_skips (
+    id BIGSERIAL PRIMARY KEY,
+    created_at DOUBLE PRECISION NOT NULL,
+    platform TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    pr_number INTEGER,
+    event TEXT NOT NULL,
+    filter_name TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    delivery_hash TEXT,
+    installation_id BIGINT,
+    UNIQUE (platform, repository, delivery_hash)
+);
+
+CREATE TABLE IF NOT EXISTS webhook_skip_deletions (
+    scope_hash TEXT PRIMARY KEY,
+    deleted_at DOUBLE PRECISION NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
@@ -360,6 +398,41 @@ CREATE TABLE IF NOT EXISTS pr_reviewers (
 """
 
 SESSION_DURATION = 86400 * 7  # 7 days
+WEBHOOK_SKIP_LIMIT = 500
+WEBHOOK_SKIP_MAX_DELAY = 86400
+
+
+def _skip_scope(kind: str, key: str) -> str:
+    return hashlib.sha256(f"{kind}:{key}".encode()).hexdigest()
+
+
+def _mark_skip_deletions(execute: Callable[[str, tuple], Any], scopes: list[str]) -> None:
+    # A worker may still be holding a decision made before the deletion.
+    # Store only hashes and prune expired markers on the next deletion.
+    now = time.time()
+    execute(
+        "DELETE FROM webhook_skip_deletions WHERE deleted_at < ?", (now - WEBHOOK_SKIP_MAX_DELAY,)
+    )
+    # Batch large installations without exceeding SQLite's parameter limit.
+    for start in range(0, len(scopes), 400):
+        batch = scopes[start : start + 400]
+        values = ", ".join("(?, ?)" for _ in batch)
+        execute(
+            f"INSERT INTO webhook_skip_deletions (scope_hash, deleted_at) VALUES {values} "
+            "ON CONFLICT (scope_hash) DO UPDATE SET deleted_at=excluded.deleted_at",
+            tuple(value for scope in batch for value in (scope, now)),
+        )
+
+
+@dataclass
+class WebhookSkip:
+    created_at: float
+    platform: str
+    repository: str
+    pr_number: int | None
+    event: str
+    filter_name: str
+    reason: str
 
 
 @dataclass
@@ -500,6 +573,8 @@ class AppDatabase:
         self._pg_conn = None
         self._pg_lock = threading.Lock()
         self._sqlite_conn: sqlite3.Connection | None = None
+        self._skip_conn: sqlite3.Connection | None = None
+        self._skip_lock = threading.Lock()
 
         if url.startswith("postgresql://") or url.startswith("postgres://"):
             self._init_postgres(url)
@@ -520,12 +595,26 @@ class AppDatabase:
         parent = os.path.dirname(db_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        self._sqlite_conn = sqlite3.connect(db_path, check_same_thread=False)
+        # A named in-memory database lets the skip writer use its own transaction.
+        self._sqlite_memory = db_path == ":memory:"
+        self._sqlite_path = (
+            f"file:/mira-{secrets.token_hex(16)}?vfs=memdb"
+            if self._sqlite_memory
+            else os.path.abspath(db_path)
+        )
+        self._sqlite_conn = sqlite3.connect(
+            self._sqlite_path, uri=self._sqlite_memory, check_same_thread=False
+        )
         self._sqlite_conn.execute("PRAGMA journal_mode=WAL")
         self._sqlite_conn.execute("PRAGMA foreign_keys=ON")
         self._sqlite_conn.executescript(_SQLITE_SCHEMA)
         # Lightweight migrations for columns added after the original schema.
         # SQLite has no "IF NOT EXISTS" on ALTER, so we probe pragma_table_info.
+        if not any(
+            row[1] == "installation_id"
+            for row in self._sqlite_conn.execute("PRAGMA table_info(webhook_skips)")
+        ):
+            self._sqlite_conn.execute("ALTER TABLE webhook_skips ADD COLUMN installation_id BIGINT")
         user_cols = {r[1] for r in self._sqlite_conn.execute("PRAGMA table_info(users)").fetchall()}
         if "last_login_at" not in user_cols:
             self._sqlite_conn.execute(
@@ -602,12 +691,27 @@ class AppDatabase:
     def _init_postgres(self, url: str) -> None:
         self._backend = "postgres"
         try:
+            import psycopg
+
             from mira.db.postgres import connect
 
-            conn = connect(url)
+            # Postgres may still be starting (host reboot). Wait, then fail loudly:
+            # falling back to SQLite here serves an empty app that looks like a data reset.
+            for attempt in range(30):
+                try:
+                    conn = connect(url)
+                    break
+                except psycopg.OperationalError as exc:
+                    if attempt == 29:
+                        raise
+                    logger.warning("PostgreSQL not ready (%s), retrying in 2s", exc)
+                    time.sleep(2)
             self._pg_conn = conn
             with conn.cursor() as cur:
                 cur.execute(_PG_SCHEMA)
+                cur.execute(
+                    "ALTER TABLE webhook_skips ADD COLUMN IF NOT EXISTS installation_id BIGINT"
+                )
                 # Lightweight migration for columns added after launch.
                 cur.execute(
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS "
@@ -666,9 +770,6 @@ class AppDatabase:
                 "psycopg not installed, falling back to SQLite. "
                 "Install with: pip install 'psycopg[binary]>=3.1'"
             )
-            self._init_sqlite("")
-        except Exception as exc:
-            logger.warning("PostgreSQL connection failed (%s), falling back to SQLite", exc)
             self._init_sqlite("")
 
     @contextmanager
@@ -1096,22 +1197,57 @@ class AppDatabase:
                 )
 
     def delete_repos_by_installation(self, installation_id: int) -> int:
+        # A skip may predate registration. Fall back to the registry for deliveries
+        # without an installation ID, before removing the mapping.
+        if installation_id <= 0:
+            return 0
+        with self._skip_writer(deleting=True) as execute:
+            repos = execute(
+                "SELECT DISTINCT LOWER(owner || '/' || repo) FROM repos "
+                "WHERE platform='github' AND installation_id=?",
+                (installation_id,),
+            ).fetchall()
+            scopes = [_skip_scope("installation", str(installation_id))]
+            scopes.extend(_skip_scope("legacy", slug) for (slug,) in repos)
+            _mark_skip_deletions(execute, scopes)
+            execute(
+                "DELETE FROM webhook_skips WHERE platform='github' AND "
+                "(installation_id=? OR (installation_id IS NULL AND LOWER(repository) IN "
+                "(SELECT LOWER(owner || '/' || repo) FROM repos "
+                "WHERE platform='github' AND installation_id=?)))",
+                (installation_id, installation_id),
+            )
         if self._backend == "sqlite":
             assert self._sqlite_conn is not None
             cur = self._sqlite_conn.execute(
-                "DELETE FROM repos WHERE installation_id=?",
+                "DELETE FROM repos WHERE platform='github' AND installation_id=?",
                 (installation_id,),
             )
             self._sqlite_conn.commit()
             return cur.rowcount
         with self._pg_cursor() as cur:
             cur.execute(
-                "DELETE FROM repos WHERE installation_id=%s",
+                "DELETE FROM repos WHERE platform='github' AND installation_id=%s",
                 (installation_id,),
             )
             return cur.rowcount
 
     def delete_repo(self, owner: str, repo: str, platform: str = "github") -> None:
+        self.unregister_repo(owner, repo, platform)
+        try:
+            with self._skip_writer(deleting=True) as execute:
+                repository = f"{owner}/{repo}"
+                _mark_skip_deletions(execute, [_skip_scope(platform, repository)])
+                execute(
+                    "DELETE FROM webhook_skips WHERE platform=? AND repository=?",
+                    (platform, repository),
+                )
+        except Exception:
+            # One failed cleanup must not interrupt a batch of repository removals.
+            logger.warning("Could not clear webhook skip history")
+
+    def unregister_repo(self, owner: str, repo: str, platform: str = "github") -> None:
+        """Reconcile registry membership without discarding history."""
         if self._backend == "sqlite":
             assert self._sqlite_conn is not None
             self._sqlite_conn.execute(
@@ -1125,6 +1261,51 @@ class AppDatabase:
                     "DELETE FROM repos WHERE platform=%s AND owner=%s AND repo=%s",
                     (platform, owner, repo),
                 )
+
+    def rename_repo(self, owner: str, old: str, new: str, platform: str = "github") -> None:
+        """Move a renamed repo's registry row and PR/contribution history to its new name.
+
+        One transaction: if rows already exist under the new name with the same
+        key, it raises and leaves everything under the old name.
+        """
+        stmts: list[tuple[str, tuple[str, ...]]]
+        if self.get_repo(owner, new, platform):
+            # A sync already registered the new name; drop the stale registry row.
+            stmts = [
+                (
+                    "DELETE FROM repos WHERE platform=? AND owner=? AND repo=?",
+                    (platform, owner, old),
+                )
+            ]
+        else:
+            stmts = [
+                (
+                    "UPDATE repos SET repo=? WHERE platform=? AND owner=? AND repo=?",
+                    (new, platform, owner, old),
+                )
+            ]
+        stmts.append(
+            (
+                "UPDATE pr_review_progress SET repo=? WHERE platform=? AND owner=? AND repo=?",
+                (new, platform, owner, old),
+            )
+        )
+        for table in ("contributions", "pull_requests", "pr_reviewers"):
+            stmts.append((f"UPDATE {table} SET repo=? WHERE owner=? AND repo=?", (new, owner, old)))
+
+        if self._backend == "sqlite":
+            assert self._sqlite_conn is not None
+            with self._sqlite_conn:  # commits, or rolls back on error
+                for sql, params in stmts:
+                    self._sqlite_conn.execute(sql, params)
+            return
+        from mira.db.postgres import connect
+
+        # A dedicated connection: the shared cursor's reconnect-and-retry would commit
+        # the remaining statements outside this transaction.
+        with connect(self._url) as conn, conn.transaction():
+            for sql, params in stmts:
+                conn.execute(sql.replace("?", "%s"), params)
 
     def set_repo_file_count(
         self, owner: str, repo: str, count: int, platform: str = "github"
@@ -1735,8 +1916,6 @@ class AppDatabase:
                     (platform, owner, repo, pr_number),
                 )
 
-    # ── Contributors ──
-
     @property
     def _false_sql(self) -> str:
         """Boolean false literal for the active backend (SQLite stores 0/1)."""
@@ -1765,6 +1944,95 @@ class AppDatabase:
         with self._pg_conn.cursor() as cur:
             cur.execute(sql.replace("?", "%s"), params)
         self._pg_conn.commit()
+
+    @contextmanager
+    def _skip_writer(self, *, deleting: bool = False) -> Iterator[Callable[[str, tuple], Any]]:
+        if self._backend == "sqlite":
+            # Background threads must never commit or roll back an application write.
+            with self._skip_lock:
+                if self._skip_conn is None:
+                    self._skip_conn = sqlite3.connect(
+                        self._sqlite_path,
+                        uri=self._sqlite_memory,
+                        check_same_thread=False,
+                        timeout=0.25,
+                    )
+                with self._skip_conn as conn:
+                    yield conn.execute
+        elif deleting:
+            # Serialize cleanup with inserts across workers. Keep this transaction
+            # off the shared autocommit connection used by the dashboard.
+            from mira.db.postgres import connect
+
+            with connect(self._url) as pg, pg.transaction(), pg.cursor() as cur:
+                cur.execute("SET LOCAL lock_timeout = '250ms'")
+                cur.execute("LOCK TABLE webhook_skips IN SHARE ROW EXCLUSIVE MODE")
+                yield lambda sql, params: cur.execute(sql.replace("?", "%s"), params)
+        else:
+            with self._pg_cursor() as cur:
+                yield lambda sql, params: cur.execute(sql.replace("?", "%s"), params)
+
+    def record_webhook_skip(
+        self,
+        skip: WebhookSkip,
+        delivery_id: str = "",
+        *,
+        installation_id: int | None = None,
+        received_at: float | None = None,
+    ) -> None:
+        # NULL keys stay distinct on both backends when a host sends no delivery ID.
+        digest = hashlib.sha256(delivery_id.encode()).hexdigest() if delivery_id else None
+        repo_scope = _skip_scope(skip.platform, skip.repository)
+        scope = repo_scope
+        if skip.platform == "github":
+            scope = (
+                _skip_scope("installation", str(installation_id))
+                if installation_id
+                else _skip_scope("legacy", skip.repository.lower())
+            )
+        insert = (
+            "INSERT INTO webhook_skips "
+            "(created_at, platform, repository, pr_number, event, filter_name, reason, "
+            "delivery_hash, installation_id) "
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? "
+            "WHERE NOT EXISTS (SELECT 1 FROM webhook_skip_deletions "
+            "WHERE scope_hash IN (?, ?) AND deleted_at >= ?) "
+            "ON CONFLICT (platform, repository, delivery_hash) DO NOTHING"
+        )
+        values = (
+            skip.created_at,
+            skip.platform,
+            skip.repository,
+            skip.pr_number,
+            skip.event,
+            skip.filter_name,
+            skip.reason,
+            digest,
+            installation_id,
+            repo_scope,
+            scope,
+            # A queued handler can decide to skip after its repository was deleted.
+            skip.created_at if received_at is None else received_at,
+        )
+        prune = (
+            "DELETE FROM webhook_skips WHERE id NOT IN "
+            "(SELECT id FROM webhook_skips ORDER BY created_at DESC, id DESC LIMIT ?)"
+        )
+        with self._skip_writer() as execute:
+            if received_at is not None and time.time() - received_at > WEBHOOK_SKIP_MAX_DELAY:
+                return
+            execute(insert, values)
+            execute(prune, (WEBHOOK_SKIP_LIMIT,))
+
+    def list_webhook_skips(self) -> list[WebhookSkip]:
+        rows = self._rows(
+            "SELECT created_at, platform, repository, pr_number, event, filter_name, reason "
+            "FROM webhook_skips ORDER BY created_at DESC, id DESC LIMIT ?",
+            (WEBHOOK_SKIP_LIMIT,),
+        )
+        return [WebhookSkip(*row) for row in rows]
+
+    # ── Contributors ──
 
     def upsert_contributor(
         self,
@@ -2384,6 +2652,8 @@ class AppDatabase:
         ]
 
     def close(self) -> None:
+        if self._skip_conn:
+            self._skip_conn.close()
         if self._sqlite_conn:
             self._sqlite_conn.close()
         if self._pg_conn:
