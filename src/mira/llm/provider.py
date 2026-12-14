@@ -75,6 +75,9 @@ class LLMProvider(OpenAICompatibleProvider):
             body["messages"] = _ensure_json_hint(messages)
         self._cap_output_budget(body)
         self._apply_reasoning(body)
+        # A caller that set its own budget is left alone, as by the retry below.
+        if max_tokens is None:
+            self._apply_exhausted_budget(body)
         self._apply_prompt_caching(body)
         if omit_temperature:
             body.pop("temperature", None)
@@ -177,6 +180,7 @@ class LLMProvider(OpenAICompatibleProvider):
         }
         self._cap_output_budget(body)
         self._apply_reasoning(body)
+        self._apply_exhausted_budget(body)
         self._apply_prompt_caching(body)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
@@ -313,6 +317,7 @@ class LLMProvider(OpenAICompatibleProvider):
         }
         self._cap_output_budget(body)
         self._apply_reasoning(body)
+        self._apply_exhausted_budget(body)
         self._apply_prompt_caching(body, conversation=True)
 
         async with httpx.AsyncClient(timeout=self.config.request_timeout) as client:
