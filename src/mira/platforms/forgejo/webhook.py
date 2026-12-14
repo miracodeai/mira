@@ -24,11 +24,12 @@ from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
 from mira.platforms.command_policy import is_command_allowed
 from mira.platforms.fetch import make_fetcher
 from mira.platforms.mentions import (
-    author_is_filtered,
+    author_filter_reason,
     has_mention,
     mention_names,
     strip_mentions,
 )
+from mira.platforms.webhook_skips import SkipCallback, SkipReason, noop_skip, skip_recorder
 from mira.providers import create_provider
 
 logger = logging.getLogger(__name__)
@@ -106,7 +107,9 @@ def _split_repo_path(full_name: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
-async def handle_forgejo_pr(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_forgejo_pr(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """Review a pull request (open / reopen / new commits)."""
     from mira.platforms.handlers import PAUSE_LABEL, run_pr_review
     from mira.platforms.index_handlers import _get_app_db
@@ -122,6 +125,7 @@ async def handle_forgejo_pr(payload: dict[str, Any], auth: PlatformAuth, bot_nam
             "Forgejo PR %s push skipped — review.review_on_synchronize is off",
             payload.get("repository", {}).get("full_name", "?"),
         )
+        on_skip(SkipReason.SYNC)
         return
 
     pr = payload.get("pull_request", {})
@@ -147,10 +151,12 @@ async def handle_forgejo_pr(payload: dict[str, Any], auth: PlatformAuth, bot_nam
         logger.info(
             "PR %s/%s#%d ignored via @%s ignore in description", owner, repo_name, number, bot_name
         )
+        on_skip(SkipReason.IGNORE)
         return
     labels = pr.get("labels") or []
     if any((lbl.get("name") or lbl.get("title")) == PAUSE_LABEL for lbl in labels):
         logger.info("PR %s/%s#%d paused via %s label", owner, repo_name, number, PAUSE_LABEL)
+        on_skip(SkipReason.PAUSED)
         return
 
     try:
@@ -166,6 +172,7 @@ async def handle_forgejo_pr(payload: dict[str, Any], auth: PlatformAuth, bot_nam
             is_private,
             bot_name,
             platform="forgejo",
+            on_skip=on_skip,
             pr_title=pr.get("title", "") or "",
         )
     except Exception:
@@ -174,7 +181,9 @@ async def handle_forgejo_pr(payload: dict[str, Any], auth: PlatformAuth, bot_nam
         )
 
 
-async def handle_forgejo_push(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_forgejo_push(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """Incrementally index a push to the default branch."""
     from mira.platforms.index_handlers import _get_app_db, run_incremental_index
 
@@ -189,6 +198,7 @@ async def handle_forgejo_push(payload: dict[str, Any], auth: PlatformAuth, bot_n
         return
 
     if not ref.startswith("refs/heads/"):
+        on_skip(SkipReason.DEFAULT_BRANCH)
         return
 
     branch = ref[len("refs/heads/") :]
@@ -200,11 +210,13 @@ async def handle_forgejo_push(payload: dict[str, Any], auth: PlatformAuth, bot_n
             branch,
             default_branch,
         )
+        on_skip(SkipReason.DEFAULT_BRANCH)
         return
 
     repo_record = _get_app_db().get_repo(owner, repo_name, platform="forgejo")
     if not repo_record or repo_record.status not in ("ready", "indexing"):
         logger.debug("Forgejo push to %s/%s skipped — not indexed", owner, repo_name)
+        on_skip(SkipReason.INDEX_STATUS)
         return
 
     changed: set[str] = set()
@@ -215,6 +227,7 @@ async def handle_forgejo_push(payload: dict[str, Any], auth: PlatformAuth, bot_n
         removed.update(commit.get("removed", []))
     changed -= removed
     if not changed and not removed:
+        on_skip(SkipReason.NO_CHANGES)
         return
 
     try:
@@ -232,7 +245,9 @@ async def handle_forgejo_push(payload: dict[str, Any], auth: PlatformAuth, bot_n
         logger.exception("Error handling Forgejo push for %s/%s", owner, repo_name)
 
 
-async def handle_forgejo_note(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_forgejo_note(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """An @-mention in a PR comment: command, pause/resume, or thread reject."""
     from mira.platforms.handlers import (
         _PAUSE_KEYWORDS,
@@ -387,6 +402,7 @@ async def handle_forgejo_note(payload: dict[str, Any], auth: PlatformAuth, bot_n
             bot_name,
             platform="forgejo",
             user_id=actor_id,
+            on_skip=on_skip,
         )
     except Exception:
         logger.exception(
@@ -400,15 +416,18 @@ async def dispatch_forgejo_event(
     auth: PlatformAuth,
     bot_name: str,
     background_tasks: Any,
+    delivery_id: str = "",
 ) -> str:
     """Route a verified Forgejo webhook to a handler. Returns a status string.
 
     Self-authored events (the bot's own comments) are ignored to avoid loops.
     """
+    on_skip = skip_recorder(background_tasks, "forgejo", event, payload, delivery_id)
     sender = payload.get("sender", {})
     actor = sender.get("login", "")
     bot_identity = await auth.get_bot_identity()
     if actor and bot_identity and actor == bot_identity:
+        on_skip(SkipReason.BOT)
         return "ignored"
     cfg = load_config()
 
@@ -422,7 +441,9 @@ async def dispatch_forgejo_event(
             except ValueError:
                 owner, repo_name = "?", "?"
 
-            if author_is_filtered(actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+            if reason := author_filter_reason(
+                actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+            ):
                 logger.debug(
                     "PR %s/%s#%s skipped — author %s filtered by author filter",
                     owner,
@@ -430,6 +451,7 @@ async def dispatch_forgejo_event(
                     number,
                     actor,
                 )
+                on_skip(reason)
                 return "ignored"
             # Destination-branch gate (see dispatch_github_event).
             base_branch = (payload.get("pull_request", {}).get("base") or {}).get("ref", "")
@@ -443,27 +465,35 @@ async def dispatch_forgejo_event(
                     number,
                     base_branch,
                 )
+                on_skip(SkipReason.BASE_BRANCH)
                 return "ignored"
-            background_tasks.add_task(handle_forgejo_pr, payload, auth, bot_name)
+            background_tasks.add_task(handle_forgejo_pr, payload, auth, bot_name, on_skip=on_skip)
             return "processing"
         # Ignore other PR actions (closed, edited, labeled, merged, etc.)
+        on_skip(SkipReason.EVENT)
         return "ignored"
 
     if event == "push":
-        if author_is_filtered(actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+        if reason := author_filter_reason(
+            actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+        ):
             logger.debug("push ignored — author %s filtered", actor)
+            on_skip(reason)
             return "ignored"
-        background_tasks.add_task(handle_forgejo_push, payload, auth, bot_name)
+        background_tasks.add_task(handle_forgejo_push, payload, auth, bot_name, on_skip=on_skip)
         return "processing"
 
     if event == "issue_comment":
         if payload.get("is_pull") is not True:
+            on_skip(SkipReason.NOT_PR)
             return "ignored"
         names = mention_names(bot_name, bot_identity)
         comment_body = payload.get("comment", {}).get("body", "") or ""
         if has_mention(comment_body, names):
-            background_tasks.add_task(handle_forgejo_note, payload, auth, bot_name)
+            background_tasks.add_task(handle_forgejo_note, payload, auth, bot_name, on_skip=on_skip)
             return "processing"
+        on_skip(SkipReason.NO_MENTION)
         return "ignored"
 
+    on_skip(SkipReason.EVENT)
     return "ignored"

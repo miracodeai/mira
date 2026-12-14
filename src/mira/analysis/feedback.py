@@ -131,7 +131,9 @@ def synthesize_rules(store: IndexStore) -> int:
     return upserted
 
 
-async def synthesize_from_human_reviews(store: IndexStore, llm) -> int:  # type: ignore[no-untyped-def]
+async def synthesize_from_human_reviews(  # type: ignore[no-untyped-def]
+    store: IndexStore, llm, *, include_author_metadata: bool = True
+) -> int:
     """Use an LLM to extract reviewer-style rules from human review comments.
 
     Collects ``human_review`` feedback events (bodies of human PR review
@@ -152,7 +154,7 @@ async def synthesize_from_human_reviews(store: IndexStore, llm) -> int:  # type:
         {
             "path": e.comment_path,
             "line": e.comment_line,
-            "author": e.actor,
+            "author": e.actor if include_author_metadata else None,
             "body": e.comment_title,  # stored body text lives in comment_title column
         }
         for e in recent

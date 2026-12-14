@@ -22,22 +22,31 @@ from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
 from mira.platforms.command_policy import is_command_allowed
 from mira.platforms.fetch import _next_link, make_fetcher
 from mira.platforms.mentions import (
-    author_is_filtered,
+    author_filter_reason,
     has_mention,
     mention_names,
     strip_mentions,
 )
+from mira.platforms.webhook_skips import SkipCallback, SkipReason, noop_skip, skip_recorder
 from mira.providers import create_provider
 
 logger = logging.getLogger(__name__)
 
 
 async def list_gitlab_projects(token: str, base_url: str) -> list[dict[str, Any]]:
-    """Every project the token can access (paginated). Scope follows the token:
-    a project token → that project; a group token → the group's projects; a PAT
-    → everything the user is a member of."""
+    """Every active project the token can access (paginated). Scope follows the
+    token: a project token → that project; a group token → the group's projects;
+    a PAT → everything the user is a member of.
+
+    ``active=true`` excludes archived projects *and* projects marked for
+    deletion. ``simple=true`` omits both ``archived`` and
+    ``marked_for_deletion_on``, so neither can be filtered client-side;
+    ``include_pending_delete`` would work but is administrator-only.
+    """
     out: list[dict[str, Any]] = []
-    url: str | None = f"{base_url.rstrip('/')}/projects?membership=true&simple=true&per_page=100"
+    url: str | None = (
+        f"{base_url.rstrip('/')}/projects?membership=true&simple=true&active=true&per_page=100"
+    )
     async with httpx.AsyncClient(timeout=30) as client:
         while url:
             resp = await client.get(url, headers={"PRIVATE-TOKEN": token})
@@ -52,7 +61,7 @@ async def list_gitlab_projects(token: str, base_url: str) -> list[dict[str, Any]
 
 
 async def backfill_gitlab_projects(auth: PlatformAuth) -> int:
-    """Register every accessible GitLab project so they show in the dashboard
+    """Register every active GitLab project so they show in the dashboard
     ready to index — without waiting for a webhook. Returns the count."""
     from mira.platforms.index_handlers import _get_app_db
 
@@ -86,7 +95,9 @@ def _split_project_path(path_with_namespace: str) -> tuple[str, str]:
     return owner, repo
 
 
-async def handle_merge_request(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_merge_request(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """Review a merge request (open / reopen / new commits)."""
     from mira.platforms.handlers import PAUSE_LABEL, run_pr_review
     from mira.platforms.index_handlers import _get_app_db
@@ -104,10 +115,12 @@ async def handle_merge_request(payload: dict[str, Any], auth: PlatformAuth, bot_
     description = attrs.get("description", "") or ""
     if any(re.search(rf"@{re.escape(n)}[ \t]+ignore\b", description, re.IGNORECASE) for n in names):
         logger.info("MR %s/%s!%s ignored via @%s ignore in description", owner, repo, iid, bot_name)
+        on_skip(SkipReason.IGNORE)
         return
     labels = payload.get("labels") or attrs.get("labels") or []
     if any((lbl.get("title") or lbl.get("name")) == PAUSE_LABEL for lbl in labels):
         logger.info("MR %s/%s!%s paused via %s label", owner, repo, iid, PAUSE_LABEL)
+        on_skip(SkipReason.PAUSED)
         return
 
     try:
@@ -126,13 +139,16 @@ async def handle_merge_request(payload: dict[str, Any], auth: PlatformAuth, bot_
             is_private,
             bot_name,
             platform="gitlab",
+            on_skip=on_skip,
             pr_title=attrs.get("title", "") or "",
         )
     except Exception:
         logger.exception("Error handling GitLab merge_request event for %s/%s!%s", owner, repo, iid)
 
 
-async def handle_gitlab_push(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_gitlab_push(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """Incrementally index a push to the default branch."""
     from mira.platforms.index_handlers import _get_app_db, run_incremental_index
 
@@ -143,6 +159,7 @@ async def handle_gitlab_push(payload: dict[str, Any], auth: PlatformAuth, bot_na
     repo_record = _get_app_db().get_repo(owner, repo, platform="gitlab")
     if not repo_record or repo_record.status not in ("ready", "indexing"):
         logger.debug("GitLab push to %s/%s skipped — not indexed", owner, repo)
+        on_skip(SkipReason.INDEX_STATUS)
         return
 
     changed: set[str] = set()
@@ -153,6 +170,7 @@ async def handle_gitlab_push(payload: dict[str, Any], auth: PlatformAuth, bot_na
         removed.update(commit.get("removed", []))
     changed -= removed
     if not changed and not removed:
+        on_skip(SkipReason.NO_CHANGES)
         return
 
     try:
@@ -189,7 +207,9 @@ async def handle_gitlab_merge(payload: dict[str, Any], auth: PlatformAuth, bot_n
         logger.exception("Error handling GitLab merge for %s/%s!%s", owner, repo, iid)
 
 
-async def handle_gitlab_note(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_gitlab_note(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """An @-mention in an MR note: command, pause/resume, or thread reject."""
     from mira.platforms.handlers import (
         _PAUSE_KEYWORDS,
@@ -323,6 +343,7 @@ async def handle_gitlab_note(payload: dict[str, Any], auth: PlatformAuth, bot_na
             bot_name,
             platform="gitlab",
             user_id=actor_id,
+            on_skip=on_skip,
         )
     except Exception:
         logger.exception("Error handling GitLab note on %s/%s!%s", owner, repo, iid)
@@ -334,14 +355,17 @@ async def dispatch_gitlab_event(
     auth: PlatformAuth,
     bot_name: str,
     background_tasks: Any,
+    delivery_id: str = "",
 ) -> str:
     """Route a verified GitLab webhook to a handler. Returns a status string.
 
     Self-authored events (the bot's own notes/MRs) are ignored to avoid loops.
     """
+    on_skip = skip_recorder(background_tasks, "gitlab", event, payload, delivery_id)
     actor = payload.get("user", {}).get("username", "") or payload.get("user_username", "")
     bot_identity = await auth.get_bot_identity()
     if actor and bot_identity and actor == bot_identity:
+        on_skip(SkipReason.BOT)
         return "ignored"
 
     if event == "Merge Request Hook":
@@ -350,8 +374,11 @@ async def dispatch_gitlab_event(
         # 'update' fires for many reasons; only review when new commits landed.
         if action in ("open", "reopen") or (action == "update" and attrs.get("oldrev")):
             cfg = load_config()
-            if author_is_filtered(actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+            if reason := author_filter_reason(
+                actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+            ):
                 logger.debug("MR skipped — author %s filtered by author filter", actor)
+                on_skip(reason)
                 return "ignored"
             # Destination-branch gate (see dispatch_github_event).
             owner, repo = _split_project_path(
@@ -366,6 +393,7 @@ async def dispatch_gitlab_event(
                     attrs.get("iid", 0),
                     target_branch,
                 )
+                on_skip(SkipReason.BASE_BRANCH)
                 return "ignored"
             # Same opt-out as GitHub's `synchronize`: new commits on an already
             # open MR only get reviewed on an explicit `@bot review` comment.
@@ -374,12 +402,16 @@ async def dispatch_gitlab_event(
                     "MR !%s push skipped — review.review_on_synchronize is off",
                     attrs.get("iid", 0),
                 )
+                on_skip(SkipReason.SYNC)
                 return "ignored"
-            background_tasks.add_task(handle_merge_request, payload, auth, bot_name)
+            background_tasks.add_task(
+                handle_merge_request, payload, auth, bot_name, on_skip=on_skip
+            )
             return "processing"
         if action == "merge":
             background_tasks.add_task(handle_gitlab_merge, payload, auth, bot_name)
             return "processing"
+        on_skip(SkipReason.NO_COMMITS if action == "update" else SkipReason.EVENT)
         return "ignored"
 
     if event == "Note Hook":
@@ -388,8 +420,13 @@ async def dispatch_gitlab_event(
         if attrs.get("noteable_type") == "MergeRequest" and has_mention(
             attrs.get("note") or "", names
         ):
-            background_tasks.add_task(handle_gitlab_note, payload, auth, bot_name)
+            background_tasks.add_task(handle_gitlab_note, payload, auth, bot_name, on_skip=on_skip)
             return "processing"
+        on_skip(
+            SkipReason.NO_MENTION
+            if attrs.get("noteable_type") == "MergeRequest"
+            else SkipReason.NOT_PR
+        )
         return "ignored"
 
     if event == "Push Hook":
@@ -397,10 +434,17 @@ async def dispatch_gitlab_event(
         default_branch = payload.get("project", {}).get("default_branch", "main")
         if ref == f"refs/heads/{default_branch}":
             cfg = load_config()
-            if author_is_filtered(actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+            if reason := author_filter_reason(
+                actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+            ):
                 logger.debug("push skipped — author %s filtered", actor)
+                on_skip(reason)
                 return "ignored"
-            background_tasks.add_task(handle_gitlab_push, payload, auth, bot_name)
+            background_tasks.add_task(handle_gitlab_push, payload, auth, bot_name, on_skip=on_skip)
             return "processing"
 
+        on_skip(SkipReason.DEFAULT_BRANCH)
+        return "ignored"
+
+    on_skip(SkipReason.EVENT)
     return "ignored"

@@ -236,6 +236,13 @@ class TestSynthesizeFromHumanReviews:
         n = await synthesize_from_human_reviews(store, llm)
         assert n == 2
         llm.complete.assert_called_once()
+        assert "by @alice" in llm.complete.call_args.kwargs["messages"][0]["content"]
+        await synthesize_from_human_reviews(store, llm, include_author_metadata=False)
+        prompt = llm.complete.call_args.kwargs["messages"][0]["content"]
+        assert "alice" not in prompt
+        assert "by @" not in prompt
+        assert "src/f0.py:10" in prompt
+        assert "Reviewer said please no raw sql #0" in prompt
         # Verify stored as human_pattern source
         rules = store.list_learned_rules()
         human_rules = [r for r in rules if r.source_signal == "human_pattern"]

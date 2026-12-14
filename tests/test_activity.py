@@ -363,3 +363,120 @@ def test_search_merges_globally_and_keeps_stable_repo_order_for_timestamp_ties(
         20,
         10,
     ]
+
+
+def test_skips_survive_upgrade_and_prune_old_deliveries(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from mira.dashboard import db
+
+    path = str(tmp_path / "app.db")
+    original = AppDatabase(path, admin_password="admin")
+    original.register_repo("existing", "repo")
+    original._exec("DROP TABLE webhook_skips")
+    original.close()
+
+    monkeypatch.setattr(db, "WEBHOOK_SKIP_LIMIT", 3)
+    upgraded = AppDatabase(path)
+    skip = db.WebhookSkip(1.0, "github", "org/project", 7, "pull_request", "label", "Paused")
+    upgraded.record_webhook_skip(skip, "private-delivery-id")
+    upgraded.record_webhook_skip(replace(skip, created_at=2), "private-delivery-id")
+    assert upgraded.list_webhook_skips() == [skip]
+    assert "private-delivery-id" not in str(upgraded._rows("SELECT * FROM webhook_skips"))
+    other = replace(skip, platform="forgejo", created_at=3)
+    upgraded.record_webhook_skip(other, "private-delivery-id")
+    push = replace(skip, event="push", pr_number=None, created_at=4)
+    upgraded.record_webhook_skip(push)
+    upgraded.record_webhook_skip(push)
+    upgraded.close()
+
+    reopened = AppDatabase(path)
+    assert reopened.get_repo("existing", "repo")
+    assert reopened.list_webhook_skips() == [push, push, other]
+    assert reopened._rows("SELECT count(*) FROM webhook_skips") == [(3,)]
+    reopened.close()
+
+
+def test_skipped_webhooks_require_auth_and_stay_out_of_reviews(patched_db):
+    from dataclasses import asdict
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from mira.dashboard.auth import SESSION_COOKIE
+    from mira.dashboard.db import WebhookSkip
+
+    app = FastAPI()
+    api.register_dashboard(app)
+    client = TestClient(app)
+    path = "/api/activity/skipped-webhooks"
+    assert client.get(path).status_code == 401
+    client.cookies.set(SESSION_COOKIE, patched_db.create_session(1))
+    assert client.get(path).json() == []
+    skip = WebhookSkip(
+        123.5, "gitlab", "group/sub/repo", 4, "Merge Request Hook", "label", "Paused"
+    )
+    patched_db.record_webhook_skip(skip, "secret")
+    assert client.get(path).json() == [asdict(skip)]
+    assert client.get("/api/activity").json() == {"events": [], "repos": []}
+    assert patched_db.list_repos() == []
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_skip_workers_do_not_commit_app_transactions(tmp_path, memory):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mira.dashboard.db import WebhookSkip
+
+    db = AppDatabase(":memory:" if memory else str(tmp_path / "app.db"), admin_password="admin")
+    skip = WebhookSkip(1, "github", "org/app", 3, "pull_request", "label", "Paused")
+    try:
+        # A deferred transaction makes accidental commits deterministic.
+        db._sqlite_conn.execute("BEGIN")
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            list(workers.map(lambda i: db.record_webhook_skip(skip, str(i)), range(30)))
+            assert db._sqlite_conn.in_transaction
+            db._sqlite_conn.rollback()
+            writes = [workers.submit(db.record_webhook_skip, skip) for _ in range(30)]
+            for i in range(30):
+                db.register_repo("org", f"app-{i}")
+            for write in writes:
+                write.result()
+        assert len(db.list_webhook_skips()) == 60
+        assert len(db.list_repos()) == 30
+    finally:
+        db.close()
+
+
+def test_webhook_retention_uses_decision_time_then_id(patched_db, monkeypatch):
+    from mira.dashboard import db
+
+    monkeypatch.setattr(db, "WEBHOOK_SKIP_LIMIT", 2)
+    for number, timestamp in enumerate([3, 4, 1, 3], start=1):
+        patched_db.record_webhook_skip(
+            db.WebhookSkip(
+                timestamp, "github", "org/app", number, "pull_request", "label", "Paused"
+            )
+        )
+    assert [row.pr_number for row in patched_db.list_webhook_skips()] == [2, 4]
+    assert patched_db._rows("SELECT count(*) FROM webhook_skips") == [(2,)]
+
+
+def test_delete_clears_only_related_webhook_history(patched_db):
+    from dataclasses import replace
+
+    from mira.dashboard.db import WebhookSkip
+
+    db = patched_db
+    db.register_repo("org", "app", installation_id=37)
+    db.register_repo("org", "app", platform="forgejo")
+    db.register_repo("org", "other", installation_id=38)
+    skip = WebhookSkip(1, "github", "org/app", 3, "pull_request", "label", "Paused")
+    other = replace(skip, repository="org/other")
+    forgejo = replace(skip, platform="forgejo")
+    for row in (skip, other, forgejo):
+        db.record_webhook_skip(row)
+    assert db.delete_repos_by_installation(37) == 1
+    assert db.list_webhook_skips() == [forgejo, other]
+    db.delete_repo("org", "app", platform="forgejo")
+    assert db.list_webhook_skips() == [other]
