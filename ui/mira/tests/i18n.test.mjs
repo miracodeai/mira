@@ -32,6 +32,12 @@ test("the dashboard restores supported languages and falls back to English", asy
   assert.equal(i18n.t("Language"), "Language")
   i18n.setLocale("ru")
   assert.equal(i18n.t("Language"), "Язык")
+  assert.equal(i18n.t("Custom instructions"), "Дополнительные инструкции")
+  assert.equal(i18n.t("Skipped webhooks"), "Пропущенные вебхуки")
+  assert.equal(
+    i18n.plural("{count} recorded finding", "{count} recorded findings", 2),
+    "2 зафиксированных замечания"
+  )
   assert.equal(globalThis.document.documentElement.lang, "ru")
   assert.equal(values.get("mira.locale"), "ru")
   assert.equal(i18n.t("Fallback {repo}", { repo: "users" }), "Fallback users")

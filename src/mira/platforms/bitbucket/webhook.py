@@ -41,11 +41,12 @@ from mira.platforms.bitbucket.auth import (
 from mira.platforms.command_policy import is_command_allowed
 from mira.platforms.fetch import make_fetcher
 from mira.platforms.mentions import (
-    author_is_filtered,
+    author_filter_reason,
     has_mention,
     mention_names,
     strip_mentions,
 )
+from mira.platforms.webhook_skips import SkipCallback, SkipReason, noop_skip, skip_recorder
 from mira.providers import create_provider
 
 logger = logging.getLogger(__name__)
@@ -154,7 +155,9 @@ def _comment_text(comment: dict[str, Any], bot_ids: set[str], bot_handle: str) -
     return normalize_mentions(str(raw), dict.fromkeys(bot_ids, bot_handle))
 
 
-async def handle_bitbucket_pr(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_bitbucket_pr(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """Review a pull request (created / new commits pushed)."""
     from mira.platforms.handlers import PAUSE_LABEL, run_pr_review
     from mira.platforms.index_handlers import _get_app_db
@@ -175,9 +178,11 @@ async def handle_bitbucket_pr(payload: dict[str, Any], auth: PlatformAuth, bot_n
         logger.info(
             "PR %s/%s#%d ignored via @%s ignore in description", owner, repo_name, number, bot_name
         )
+        on_skip(SkipReason.IGNORE)
         return
     if PAUSE_LABEL in state.get_labels(owner, repo_name, number):
         logger.info("PR %s/%s#%d paused via %s", owner, repo_name, number, PAUSE_LABEL)
+        on_skip(SkipReason.PAUSED)
         return
 
     try:
@@ -193,6 +198,7 @@ async def handle_bitbucket_pr(payload: dict[str, Any], auth: PlatformAuth, bot_n
             repo.get("is_private", True),
             bot_name,
             platform="bitbucket",
+            on_skip=on_skip,
             pr_title=pr.get("title", "") or "",
         )
     except Exception as exc:
@@ -257,7 +263,9 @@ async def _changed_paths(
     return changed - removed, removed
 
 
-async def handle_bitbucket_push(payload: dict[str, Any], auth: PlatformAuth, bot_name: str) -> None:
+async def handle_bitbucket_push(
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
+) -> None:
     """Incrementally index a push to the repo's main branch."""
     from mira.platforms.index_handlers import _get_app_db, run_incremental_index
 
@@ -270,6 +278,7 @@ async def handle_bitbucket_push(payload: dict[str, Any], auth: PlatformAuth, bot
     repo_record = _get_app_db().get_repo(owner, repo_name, platform="bitbucket")
     if not repo_record or repo_record.status not in ("ready", "indexing"):
         logger.debug("Bitbucket push to %s/%s skipped — not indexed", owner, repo_name)
+        on_skip(SkipReason.INDEX_STATUS)
         return
 
     try:
@@ -280,11 +289,13 @@ async def handle_bitbucket_push(payload: dict[str, Any], auth: PlatformAuth, bot
         )
         changed: set[str] = set()
         removed: set[str] = set()
+        default_branch_changed = False
         for change in (payload.get("push") or {}).get("changes") or []:
             new = change.get("new") or {}
             old = change.get("old") or {}
             if new.get("type") != "branch" or new.get("name") != main_branch:
                 continue
+            default_branch_changed = True
             new_hash = (new.get("target") or {}).get("hash", "")
             old_hash = (old.get("target") or {}).get("hash", "")
             if not new_hash or not old_hash:
@@ -295,6 +306,7 @@ async def handle_bitbucket_push(payload: dict[str, Any], auth: PlatformAuth, bot
             removed |= r
         changed -= removed
         if not changed and not removed:
+            on_skip(SkipReason.NO_CHANGES if default_branch_changed else SkipReason.DEFAULT_BRANCH)
             return
         await run_incremental_index(
             owner,
@@ -310,7 +322,7 @@ async def handle_bitbucket_push(payload: dict[str, Any], auth: PlatformAuth, bot
 
 
 async def handle_bitbucket_comment(
-    payload: dict[str, Any], auth: PlatformAuth, bot_name: str
+    payload: dict[str, Any], auth: PlatformAuth, bot_name: str, on_skip: SkipCallback = noop_skip
 ) -> None:
     """An @-mention in a PR comment: command, pause/resume, or thread reply."""
     from mira.platforms.handlers import (
@@ -465,6 +477,7 @@ async def handle_bitbucket_comment(
             bot_name,
             platform="bitbucket",
             user_id=actor_id,
+            on_skip=on_skip,
         )
     except Exception:
         logger.exception("Error handling Bitbucket comment on %s/%s#%d", owner, repo_name, number)
@@ -476,29 +489,37 @@ async def dispatch_bitbucket_event(
     auth: PlatformAuth,
     bot_name: str,
     background_tasks: Any,
+    delivery_id: str = "",
 ) -> str:
     """Route a verified Bitbucket webhook to a handler. Returns a status string.
 
     Self-authored events (the bot's own comments) are ignored to avoid loops.
     """
+    on_skip = skip_recorder(background_tasks, "bitbucket", event, payload, delivery_id)
     actor_user = payload.get("actor") or {}
     actor = user_handle(actor_user)
     bot_ids = await _bot_ids(auth)
     if bot_ids & user_identifiers(actor_user):
+        on_skip(SkipReason.BOT)
         return "ignored"
     cfg = load_config()
 
     if event in PR_REVIEW_EVENTS:
         pr = payload.get("pullrequest", {})
         if pr.get("state", "OPEN") != "OPEN":
+            on_skip(SkipReason.CLOSED)
             return "ignored"
         author = user_handle(pr.get("author")) or actor
-        if author_is_filtered(author, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+        if reason := author_filter_reason(
+            author, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+        ):
             logger.debug("PR #%s skipped — author %s filtered", pr.get("id"), author)
+            on_skip(reason)
             return "ignored"
         try:
             owner, repo_name = _split_repo_path(payload.get("repository", {}).get("full_name", ""))
         except ValueError:
+            on_skip(SkipReason.EVENT)
             return "ignored"
         # Destination-branch gate (see dispatch_github_event).
         dest_branch = ((pr.get("destination") or {}).get("branch") or {}).get("name", "")
@@ -512,12 +533,14 @@ async def dispatch_bitbucket_event(
                 pr.get("id"),
                 dest_branch,
             )
+            on_skip(SkipReason.BASE_BRANCH)
             return "ignored"
         head = ((pr.get("source") or {}).get("commit") or {}).get("hash", "")
         previous = state.swap_head(owner, repo_name, pr.get("id", 0), head)
         if event == "pullrequest:updated":
             # Title/description edits also fire `updated`; only new commits count.
             if not head or head == previous:
+                on_skip(SkipReason.NO_COMMITS)
                 return "ignored"
             if not cfg.review.review_on_synchronize:
                 logger.info(
@@ -526,8 +549,9 @@ async def dispatch_bitbucket_event(
                     repo_name,
                     pr.get("id"),
                 )
+                on_skip(SkipReason.SYNC)
                 return "ignored"
-        background_tasks.add_task(handle_bitbucket_pr, payload, auth, bot_name)
+        background_tasks.add_task(handle_bitbucket_pr, payload, auth, bot_name, on_skip=on_skip)
         return "processing"
 
     if event == "pullrequest:fulfilled":
@@ -539,15 +563,22 @@ async def dispatch_bitbucket_event(
         names = mention_names(bot_name, bot_identity)
         body = _comment_text(payload.get("comment", {}), bot_ids, bot_identity or bot_name)
         if has_mention(body, names):
-            background_tasks.add_task(handle_bitbucket_comment, payload, auth, bot_name)
+            background_tasks.add_task(
+                handle_bitbucket_comment, payload, auth, bot_name, on_skip=on_skip
+            )
             return "processing"
+        on_skip(SkipReason.NO_MENTION)
         return "ignored"
 
     if event == "repo:push":
-        if author_is_filtered(actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors):
+        if reason := author_filter_reason(
+            actor, cfg.filter.allowed_authors, cfg.filter.blocked_authors
+        ):
             logger.debug("push ignored — author %s filtered", actor)
+            on_skip(reason)
             return "ignored"
-        background_tasks.add_task(handle_bitbucket_push, payload, auth, bot_name)
+        background_tasks.add_task(handle_bitbucket_push, payload, auth, bot_name, on_skip=on_skip)
         return "processing"
 
+    on_skip(SkipReason.EVENT)
     return "ignored"
