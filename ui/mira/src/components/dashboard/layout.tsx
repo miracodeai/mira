@@ -20,6 +20,8 @@ import {
 import { useEffect, useState } from "react"
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router"
 
+import { useI18n } from "@/i18n"
+import { LanguageSwitcher } from "@/i18n/language-switcher"
 import { useTheme } from "@/components/theme-provider"
 import { api } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
@@ -110,6 +112,7 @@ const PAGE_LABELS: Record<string, string> = {
 }
 
 function AppBreadcrumb() {
+  const { t } = useI18n()
   const location = useLocation()
   const pathParts = location.pathname.split("/").filter(Boolean)
   // A repository owner can itself contain slashes (GitLab nested groups).
@@ -145,7 +148,7 @@ function AppBreadcrumb() {
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
-            <BreadcrumbPage>Dashboard</BreadcrumbPage>
+            <BreadcrumbPage>{t("Dashboard")}</BreadcrumbPage>
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
@@ -154,10 +157,13 @@ function AppBreadcrumb() {
 
   const label = (part: string, i: number) => {
     if (parts[0] === "settings" && parts[1] === "webhooks" && i === 2) {
-      if (part === "new") return "New"
-      return webhookName || "Webhook"
+      if (part === "new") return t("New")
+      return webhookName || t("Webhook")
     }
-    return PAGE_LABELS[part] || decodeURIComponent(part)
+    if (i > 0 && (parts[0] === "repos" || parts[0] === "contributors")) {
+      return decodeURIComponent(part)
+    }
+    return Object.hasOwn(PAGE_LABELS, part) ? t(PAGE_LABELS[part]) : decodeURIComponent(part)
   }
 
   // /repos/{owner...}/{repo} doesn't have a real owner-only route, so the
@@ -192,6 +198,7 @@ function AppBreadcrumb() {
 }
 
 export function DashboardLayout() {
+  const { t } = useI18n()
   const { user } = useAuth()
   const location = useLocation()
   const onSettings = location.pathname.startsWith("/settings")
@@ -254,7 +261,7 @@ export function DashboardLayout() {
 
         <SidebarContent>
           <SidebarGroup>
-            <SidebarGroupLabel>Navigation</SidebarGroupLabel>
+            <SidebarGroupLabel>{t("Navigation")}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 {visibleNav.map((item) => (
@@ -266,12 +273,12 @@ export function DashboardLayout() {
                   <SidebarMenuItem key={item.to}>
                     <SidebarMenuButton
                       asChild
-                      tooltip={item.label}
+                      tooltip={t(item.label)}
                       className={navActive}
                     >
                       <NavLink to={item.to} end={item.to === "/"}>
                         <item.icon />
-                        <span>{item.label}</span>
+                        <span>{t(item.label)}</span>
                       </NavLink>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -287,7 +294,7 @@ export function DashboardLayout() {
                       <CollapsibleTrigger asChild>
                         <SidebarMenuButton>
                           <Settings />
-                          <span>Settings</span>
+                          <span>{t("Settings")}</span>
                           <ChevronRight className="ml-auto transition-transform group-data-[state=open]/collapsible:rotate-90" />
                         </SidebarMenuButton>
                       </CollapsibleTrigger>
@@ -300,7 +307,7 @@ export function DashboardLayout() {
                                 className={navActive}
                               >
                                 <NavLink to={sub.to}>
-                                  <span>{sub.label}</span>
+                                  <span>{t(sub.label)}</span>
                                 </NavLink>
                               </SidebarMenuSubButton>
                             </SidebarMenuSubItem>
@@ -328,6 +335,7 @@ export function DashboardLayout() {
         <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
           <SidebarTrigger className="-ml-1" />
           <AppBreadcrumb />
+          <div className="ml-auto"><LanguageSwitcher /></div>
         </header>
         <main className="flex-1 overflow-auto">
           <Outlet />
@@ -338,6 +346,7 @@ export function DashboardLayout() {
 }
 
 function UserMenu() {
+  const { t } = useI18n()
   const { user, logout } = useAuth()
   const { theme, setTheme } = useTheme()
   const navigate = useNavigate()
@@ -377,13 +386,13 @@ function UserMenu() {
             className="gap-2 py-1 text-xs [&_svg]:size-3.5"
           >
             {isDark ? <Sun /> : <Moon />}
-            {isDark ? "Light mode" : "Dark mode"}
+            {isDark ? t("Light mode") : t("Dark mode")}
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() => navigate("/account/password")}
             className="gap-2 py-1 text-xs [&_svg]:size-3.5"
           >
-            <KeyRound /> Change password
+            <KeyRound /> {t("Change password")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -391,7 +400,7 @@ function UserMenu() {
             onClick={logout}
             className="gap-2 py-1 text-xs [&_svg]:size-3.5"
           >
-            <LogOut /> Log out
+            <LogOut /> {t("Log out")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { Loader2 } from "lucide-react"
 import { useState } from "react"
 
@@ -26,7 +27,7 @@ function parseDetail(e: unknown): string {
  */
 export function PasswordForm({
   requireCurrent = false,
-  submitLabel = "Save",
+  submitLabel,
   onSubmit,
   onCancel,
 }: {
@@ -35,6 +36,7 @@ export function PasswordForm({
   onSubmit: (currentPassword: string, newPassword: string) => Promise<void>
   onCancel: () => void
 }) {
+  const { t } = useI18n()
   const [current, setCurrent] = useState("")
   const [next, setNext] = useState("")
   const [confirm, setConfirm] = useState("")
@@ -66,7 +68,7 @@ export function PasswordForm({
       {requireCurrent && (
         <div className="space-y-1.5">
           <label className="text-sm font-medium" htmlFor="pw-current">
-            Current password
+            {t("Current password")}
           </label>
           <Input
             id="pw-current"
@@ -78,7 +80,7 @@ export function PasswordForm({
       )}
       <div className="space-y-1.5">
         <label className="text-sm font-medium" htmlFor="pw-new">
-          New password
+          {t("New password")}
         </label>
         <Input
           id="pw-new"
@@ -89,7 +91,7 @@ export function PasswordForm({
       </div>
       <div className="space-y-1.5">
         <label className="text-sm font-medium" htmlFor="pw-confirm">
-          Confirm new password
+          {t("Confirm new password")}
         </label>
         <Input
           id="pw-confirm"
@@ -99,17 +101,17 @@ export function PasswordForm({
           aria-invalid={mismatch || undefined}
         />
         {mismatch && (
-          <p className="text-xs text-destructive">Passwords don't match.</p>
+          <p className="text-xs text-destructive">{t("Passwords don't match.")}</p>
         )}
       </div>
       {error && <p className="text-sm break-words text-destructive">{error}</p>}
       <div className="flex gap-2">
         <Button onClick={submit} disabled={!canSubmit}>
           {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {submitLabel}
+          {submitLabel ?? t("Save")}
         </Button>
         <Button variant="ghost" onClick={onCancel} disabled={saving}>
-          Cancel
+          {t("Cancel")}
         </Button>
       </div>
     </div>

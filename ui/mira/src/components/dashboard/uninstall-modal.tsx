@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { AlertTriangle, Loader2 } from "lucide-react"
 import { useState } from "react"
 
@@ -21,6 +22,7 @@ export function UninstallModal({
   owner: string
   onDone: () => void
 }) {
+  const { t } = useI18n()
   const [submitting, setSubmitting] = useState(false)
 
   const handleKeep = async () => {
@@ -46,9 +48,9 @@ export function UninstallModal({
               <AlertTriangle className="h-5 w-5 text-destructive" />
             </div>
             <div>
-              <DialogTitle>Mira was uninstalled from {owner}</DialogTitle>
+              <DialogTitle>{t("Mira was uninstalled from {owner}", { owner })}</DialogTitle>
               <DialogDescription>
-                What would you like to do with the existing data?
+                {t("What would you like to do with the existing data?")}
               </DialogDescription>
             </div>
           </div>
@@ -56,17 +58,15 @@ export function UninstallModal({
 
         <div className="space-y-3 py-2">
           <div className="rounded-lg border p-3">
-            <p className="text-sm font-medium">Keep data</p>
+            <p className="text-sm font-medium">{t("Keep data")}</p>
             <p className="text-xs text-muted-foreground">
-              Preserves indexes, reviews, and relationships for {owner}. If you
-              re-install the app later, it will pick up where it left off.
+              {t("Preserves indexes, reviews, and relationships for {owner}. If you re-install the app later, it will pick up where it left off.", { owner })}
             </p>
           </div>
           <div className="rounded-lg border p-3">
-            <p className="text-sm font-medium">Delete everything</p>
+            <p className="text-sm font-medium">{t("Delete everything")}</p>
             <p className="text-xs text-muted-foreground">
-              Permanently removes all repos, indexes, reviews, and settings for{" "}
-              {owner}. This cannot be undone.
+              {t("Permanently removes all repos, indexes, reviews, and settings for {owner}. This cannot be undone.", { owner })}
             </p>
           </div>
         </div>
@@ -78,10 +78,10 @@ export function UninstallModal({
             disabled={submitting}
           >
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Delete everything
+            {t("Delete everything")}
           </Button>
           <Button onClick={handleKeep} disabled={submitting}>
-            Keep data
+            {t("Keep data")}
           </Button>
         </DialogFooter>
       </DialogContent>

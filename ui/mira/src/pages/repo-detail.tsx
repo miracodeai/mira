@@ -1,3 +1,5 @@
+import { relativeTime } from "@/lib/format-review-time"
+import { getLocale, plural as pluralize, t, useI18n } from "@/i18n"
 import {
   ArrowLeft,
   BookOpen,
@@ -31,30 +33,25 @@ import { useAsync, useDocumentTitle } from "@/lib/hooks"
 import { splitRepoKey } from "@/lib/repo-key"
 
 function formatRelativeTime(iso: string | null): string {
-  if (!iso) return "Never indexed"
+  if (!iso) return t("Never indexed")
   const then = new Date(iso).getTime()
-  if (Number.isNaN(then)) return "Never indexed"
-  const diff = Date.now() - then
-  if (diff < 0) return "Indexed just now"
-  const mins = Math.floor(diff / 60_000)
-  if (mins < 1) return "Indexed just now"
-  if (mins < 60) return `Indexed ${mins}m ago`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `Indexed ${hours}h ago`
-  const days = Math.floor(hours / 24)
-  if (days < 7) return `Indexed ${days}d ago`
-  return `Indexed on ${new Date(iso).toLocaleDateString()}`
+  if (Number.isNaN(then)) return t("Never indexed")
+  const days = (Date.now() - then) / 86_400_000
+  return days < 7
+    ? t("Indexed {time}", { time: relativeTime(then / 1000) })
+    : t("Indexed on {date}", { date: new Date(iso).toLocaleDateString(getLocale()) })
 }
 
 export function RepoDetailPage() {
+  useI18n()
   const params = useParams<{ "*": string }>()
   const repoKey = splitRepoKey(params["*"] ?? "")
-  useDocumentTitle(repoKey ? `${repoKey[0]}/${repoKey[1]}` : "Repository")
+  useDocumentTitle(repoKey ? `${repoKey[0]}/${repoKey[1]}` : t("Repository"))
 
   if (!repoKey) {
     return (
       <div className="p-6 text-sm text-destructive">
-        Invalid repository path.
+        {t("Invalid repository path.")}
       </div>
     )
   }
@@ -135,7 +132,10 @@ function RepoDetailPageContent({
   }
 
   const [indexing, setIndexing] = useState(false)
-  const [indexStatus, setIndexStatus] = useState("")
+  const [indexStatus, setIndexStatus] = useState<{
+    key: string
+    values?: Record<string, string | number>
+  } | null>(null)
   const [cancelling, setCancelling] = useState(false)
 
   // Auto-review destination-branch policy for this repo.
@@ -228,22 +228,22 @@ function RepoDetailPageContent({
           setIndexing(true)
           setIndexStatus(
             job.files_done > 0
-              ? `Indexing... ${job.files_done} files processed`
-              : "Indexing...",
+              ? { key: "Indexing... {count} files processed", values: { count: job.files_done } }
+              : { key: "Indexing..." },
           )
         } else if (job && job.status === "completed") {
-          setIndexStatus(`Done — ${job.files_done} files indexed`)
+          setIndexStatus({ key: "Done — {count} files indexed", values: { count: job.files_done } })
           if (indexing) {
             setIndexing(false)
             setCancelling(false)
             setTimeout(() => window.location.reload(), 1000)
           }
         } else if (job && job.status === "failed") {
-          setIndexStatus(`Failed: ${job.error}`)
+          setIndexStatus({ key: "Failed: {error}", values: { error: job.error ?? "" } })
           setIndexing(false)
           setCancelling(false)
         } else if (job && job.status === "cancelled") {
-          setIndexStatus(`Cancelled — ${job.files_done} files indexed before stopping`)
+          setIndexStatus({ key: "Cancelled — {count} files indexed before stopping", values: { count: job.files_done } })
           setIndexing(false)
           setCancelling(false)
         }
@@ -264,11 +264,11 @@ function RepoDetailPageContent({
     if (!owner || !repo) return
     setIndexing(true)
     setCancelling(false)
-    setIndexStatus(full ? "Starting full re-index..." : "Starting index update...")
+    setIndexStatus({ key: full ? "Starting full re-index..." : "Starting index update..." })
     try {
       await api.triggerIndex(owner, repo, full)
     } catch {
-      setIndexStatus("Failed to start indexing")
+      setIndexStatus({ key: "Failed to start indexing" })
       setIndexing(false)
     }
   }
@@ -276,7 +276,7 @@ function RepoDetailPageContent({
   const cancelIndex = async () => {
     if (!owner || !repo) return
     setCancelling(true)
-    setIndexStatus("Cancelling...")
+    setIndexStatus({ key: "Cancelling..." })
     try {
       await api.cancelIndex(owner, repo)
     } catch {
@@ -286,7 +286,7 @@ function RepoDetailPageContent({
   }
 
   if (loading) {
-    return <div className="p-6 text-sm text-muted-foreground">Loading...</div>
+    return <div className="p-6 text-sm text-muted-foreground">{t("Loading...")}</div>
   }
   if (error) {
     return <div className="p-6 text-sm text-destructive">{error}</div>
@@ -302,7 +302,7 @@ function RepoDetailPageContent({
             to="/repos"
             className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
           >
-            <ArrowLeft className="h-3 w-3" /> Back
+            <ArrowLeft className="h-3 w-3" /> {t("Back")}
           </Link>
           <h1 className="text-2xl font-semibold tracking-tight">
             {data.owner}/{data.repo}
@@ -324,7 +324,7 @@ function RepoDetailPageContent({
               ) : (
                 <X className="mr-1 h-3 w-3" />
               )}
-              {cancelling ? "Cancelling..." : "Cancel Indexing"}
+              {cancelling ? t("Cancelling...") : t("Cancel Indexing")}
             </Button>
           ) : (
             <>
@@ -334,7 +334,7 @@ function RepoDetailPageContent({
                 onClick={() => triggerIndex(false)}
               >
                 <RefreshCw className="mr-1 h-3 w-3" />
-                Update Index
+                {t("Update Index")}
               </Button>
               <Button
                 size="sm"
@@ -342,7 +342,7 @@ function RepoDetailPageContent({
                 onClick={() => triggerIndex(true)}
               >
                 <RefreshCw className="mr-1 h-3 w-3" />
-                Full Re-index
+                {t("Full Re-index")}
               </Button>
             </>
           )}
@@ -356,7 +356,7 @@ function RepoDetailPageContent({
             {indexing && (
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
             )}
-            <p className="text-sm font-medium">{indexStatus}</p>
+            <p className="text-sm font-medium">{t(indexStatus.key, indexStatus.values)}</p>
           </CardContent>
         </Card>
       )}
@@ -365,7 +365,7 @@ function RepoDetailPageContent({
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Files</CardDescription>
+            <CardDescription>{t("Files")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {data.file_count}
             </CardTitle>
@@ -373,15 +373,15 @@ function RepoDetailPageContent({
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Lines of code</CardDescription>
+            <CardDescription>{t("Lines of code")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
-              {data.lines_count.toLocaleString()}
+              {data.lines_count.toLocaleString(getLocale())}
             </CardTitle>
           </CardHeader>
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Imports</CardDescription>
+            <CardDescription>{t("Imports")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {data.imports_count}
             </CardTitle>
@@ -389,7 +389,7 @@ function RepoDetailPageContent({
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>External references</CardDescription>
+            <CardDescription>{t("External references")}</CardDescription>
             <CardTitle className="text-4xl tabular-nums">
               {data.external_refs_count}
             </CardTitle>
@@ -400,11 +400,11 @@ function RepoDetailPageContent({
       {/* Tabs */}
       <Tabs defaultValue="files">
         <TabsList>
-          <TabsTrigger value="files">Files</TabsTrigger>
-          <TabsTrigger value="context">Review Context</TabsTrigger>
-          <TabsTrigger value="policy">Review Policy</TabsTrigger>
-          <TabsTrigger value="dependencies">Dependencies</TabsTrigger>
-          <TabsTrigger value="blast">Blast Radius</TabsTrigger>
+          <TabsTrigger value="files">{t("Files")}</TabsTrigger>
+          <TabsTrigger value="context">{t("Review Context")}</TabsTrigger>
+          <TabsTrigger value="policy">{t("Review Policy")}</TabsTrigger>
+          <TabsTrigger value="dependencies">{t("Dependencies")}</TabsTrigger>
+          <TabsTrigger value="blast">{t("Blast Radius")}</TabsTrigger>
         </TabsList>
 
         {/* Files */}
@@ -412,13 +412,13 @@ function RepoDetailPageContent({
           <Card>
             <CardHeader>
               <div className="flex items-center gap-2">
-                <CardTitle>Files</CardTitle>
+                <CardTitle>{t("Files")}</CardTitle>
                 <Badge variant="secondary" className="tabular-nums">
                   {data.files.length}
                 </Badge>
               </div>
               <CardDescription>
-                Indexed files with generated summaries and symbols
+                {t("Indexed files with generated summaries and symbols")}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -439,7 +439,7 @@ function RepoDetailPageContent({
                       </p>
                     </div>
                     <div className="ml-4 whitespace-nowrap text-sm text-muted-foreground tabular-nums">
-                      {f.loc ?? 0} lines
+                      {pluralize("{count} line", "{count} lines", f.loc ?? 0)}
                     </div>
                   </div>
                 ))}
@@ -455,14 +455,13 @@ function RepoDetailPageContent({
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <div className="flex items-center gap-2">
-                    <CardTitle>Review Context</CardTitle>
+                    <CardTitle>{t("Review Context")}</CardTitle>
                     <Badge variant="secondary" className="tabular-nums">
                       {contextEntries.length}
                     </Badge>
                   </div>
                   <CardDescription>
-                    Docs, guidelines, and API contracts injected into PR
-                    reviews for this repo
+                    {t("Docs, guidelines, and API contracts injected into PR reviews for this repo")}
                   </CardDescription>
                 </div>
                 {canEditContext && (
@@ -470,7 +469,7 @@ function RepoDetailPageContent({
                     size="sm"
                     onClick={() => setEditingCtx({ title: "", content: "" })}
                   >
-                    <Plus className="mr-1 h-3 w-3" /> Add
+                    <Plus className="mr-1 h-3 w-3" /> {t("Add")}
                   </Button>
                 )}
               </div>
@@ -479,7 +478,7 @@ function RepoDetailPageContent({
               {editingCtx && (
                 <div className="mb-6 space-y-3 rounded-lg border p-4">
                   <Input
-                    placeholder="Title (e.g. Architecture Overview)"
+                    placeholder={t("Title (e.g. Architecture Overview)")}
                     value={editingCtx.title}
                     onChange={(e) =>
                       setEditingCtx({ ...editingCtx, title: e.target.value })
@@ -487,7 +486,7 @@ function RepoDetailPageContent({
                   />
                   <Textarea
                     className="min-h-[150px] font-mono text-sm"
-                    placeholder="Markdown content..."
+                    placeholder={t("Markdown content...")}
                     value={editingCtx.content}
                     onChange={(e) =>
                       setEditingCtx({ ...editingCtx, content: e.target.value })
@@ -499,14 +498,14 @@ function RepoDetailPageContent({
                       onClick={saveContext}
                       disabled={!editingCtx.title.trim()}
                     >
-                      Save
+                      {t("Save")}
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
                       onClick={() => setEditingCtx(null)}
                     >
-                      Cancel
+                      {t("Cancel")}
                     </Button>
                   </div>
                 </div>
@@ -560,8 +559,7 @@ function RepoDetailPageContent({
                 </div>
               ) : !editingCtx ? (
                 <p className="text-sm text-muted-foreground">
-                  No context yet. Add architecture docs or coding guidelines
-                  to improve review quality on this repo.
+                  {t("No context yet. Add architecture docs or coding guidelines to improve review quality on this repo.")}
                 </p>
               ) : null}
             </CardContent>
@@ -572,23 +570,19 @@ function RepoDetailPageContent({
         <TabsContent value="policy">
           <Card>
             <CardHeader>
-              <CardTitle>Review Policy</CardTitle>
+              <CardTitle>{t("Review Policy")}</CardTitle>
               <CardDescription>
-                Which pull requests get an automatic review. This only gates
-                automatic reviews — manual{" "}
-                <code className="text-xs">@bot review</code> commands,
-                indexing, and merged-PR learning are unaffected.
+                {t("Which pull requests get an automatic review. This only gates automatic reviews — manual {command} commands, indexing, and merged-PR learning are unaffected.", { command: "@bot review" })}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {!policy ? (
                 policyLoadError ? (
                   <p className="text-sm text-destructive">
-                    Could not load the branch policy for this repo. Reload the
-                    page to retry.
+                    {t("Could not load the branch policy for this repo. Reload the page to retry.")}
                   </p>
                 ) : (
-                  <p className="text-sm text-muted-foreground">Loading…</p>
+                  <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
                 )
               ) : (
                 <>
@@ -601,17 +595,10 @@ function RepoDetailPageContent({
                         onChange={() => setPolicyMode("inherit")}
                         className="size-4 accent-primary"
                       />
-                      Inherit deployment default
+                      {t("Inherit deployment default")}
                     </label>
                     <p className="pl-6 text-xs text-muted-foreground">
-                      Use this repo's{" "}
-                      <code className="text-xs">
-                        filter.allowed_base_branch_overrides
-                      </code>{" "}
-                      entry if one exists, otherwise the instance-wide{" "}
-                      <code className="text-xs">filter.allowed_base_branches</code>{" "}
-                      setting. If neither is configured, every branch is
-                      auto-reviewed.
+                      {t("Use this repo's {overrideKey} entry if one exists, otherwise the instance-wide {defaultKey} setting. If neither is configured, every branch is auto-reviewed.", { overrideKey: "filter.allowed_base_branch_overrides", defaultKey: "filter.allowed_base_branches" })}
                     </p>
                   </div>
                   <div className="space-y-2">
@@ -623,11 +610,11 @@ function RepoDetailPageContent({
                         onChange={() => setPolicyMode("override")}
                         className="size-4 accent-primary"
                       />
-                      Only these destination branches
+                      {t("Only these destination branches")}
                     </label>
                     <Input
                       className="ml-6 max-w-md font-mono text-sm"
-                      placeholder='e.g. main, dev*, release/*'
+                      placeholder={t("e.g. main, dev*, release/*")}
                       value={policyBranchesDraft}
                       onChange={(e) => setPolicyBranchesDraft(e.target.value)}
                       disabled={policy.mode !== "override"}
@@ -636,11 +623,7 @@ function RepoDetailPageContent({
                       }}
                     />
                     <p className="ml-6 text-xs text-muted-foreground">
-                      Comma-separated shell globs matched against the PR
-                      destination (base) branch, case-sensitive.{" "}
-                      <code className="text-xs">dev*</code> matches{" "}
-                      <code className="text-xs">dev/foo</code> too. An empty
-                      list here is invalid — use the option below to disable.
+                      {t("Comma-separated shell globs matched against the PR destination (base) branch, case-sensitive. {pattern} matches {example} too. An empty list here is invalid — use the option below to disable.", { pattern: "dev*", example: "dev/foo" })}
                     </p>
                   </div>
                   <div className="space-y-2">
@@ -652,11 +635,10 @@ function RepoDetailPageContent({
                         onChange={() => setPolicyMode("disable")}
                         className="size-4 accent-primary"
                       />
-                      Disable automatic reviews
+                      {t("Disable automatic reviews")}
                     </label>
                     <p className="pl-6 text-xs text-muted-foreground">
-                      No automatic reviews for any branch of this repo.
-                      Manual comments still work.
+                      {t("No automatic reviews for any branch of this repo. Manual comments still work.")}
                     </p>
                   </div>
                   <div className="flex items-center gap-3 pt-2">
@@ -668,13 +650,13 @@ function RepoDetailPageContent({
                       {savingPolicy && (
                         <Loader2 className="mr-2 h-3 w-3 animate-spin" />
                       )}
-                      Save policy
+                      {t("Save policy")}
                     </Button>
                     {policySaved && (
-                      <span className="text-xs text-muted-foreground">Saved</span>
+                      <span className="text-xs text-muted-foreground">{t("Saved")}</span>
                     )}
                     {policyError && (
-                      <p className="text-xs text-destructive">{policyError}</p>
+                      <p className="text-xs text-destructive">{t(policyError)}</p>
                     )}
                   </div>
                 </>
@@ -687,10 +669,9 @@ function RepoDetailPageContent({
         <TabsContent value="dependencies">
           <Card>
             <CardHeader>
-              <CardTitle>Dependencies</CardTitle>
+              <CardTitle>{t("Dependencies")}</CardTitle>
               <CardDescription>
-                Packages declared in package.json, requirements.txt,
-                pyproject.toml, go.mod, composer.json, and Dockerfile.
+                {t("Packages declared in package.json, requirements.txt, pyproject.toml, go.mod, composer.json, and Dockerfile.")}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -706,10 +687,9 @@ function RepoDetailPageContent({
         <TabsContent value="blast">
           <Card>
             <CardHeader>
-              <CardTitle>Blast Radius</CardTitle>
+              <CardTitle>{t("Blast Radius")}</CardTitle>
               <CardDescription>
-                What depends on this repo. Drag nodes to rearrange; click
-                cross-repo nodes to navigate.
+                {t("What depends on this repo. Drag nodes to rearrange; click cross-repo nodes to navigate.")}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -729,7 +709,7 @@ function BlastRadiusList({ owner, repo }: { owner: string; repo: string }) {
   )
 
   if (loading) {
-    return <p className="text-sm text-muted-foreground">Loading...</p>
+    return <p className="text-sm text-muted-foreground">{t("Loading...")}</p>
   }
 
   const hasInternal = data && data.internal.length > 0
@@ -738,8 +718,7 @@ function BlastRadiusList({ owner, repo }: { owner: string; repo: string }) {
   if (!hasInternal && !hasCrossRepo) {
     return (
       <p className="text-sm text-muted-foreground">
-        No dependencies detected yet. Mira detects dependencies via imports,
-        Docker images, API endpoints, Terraform modules, and package references.
+        {t("No dependencies detected yet. Mira detects dependencies via imports, Docker images, API endpoints, Terraform modules, and package references.")}
       </p>
     )
   }
@@ -749,7 +728,7 @@ function BlastRadiusList({ owner, repo }: { owner: string; repo: string }) {
       {/* Cross-repo detail list */}
       {hasCrossRepo && (
         <div className="space-y-3">
-          <h3 className="text-sm font-medium">Cross-Repo References</h3>
+          <h3 className="text-sm font-medium">{t("Cross-Repo References")}</h3>
           {data!.cross_repo.map((entry) => {
             return (
               <div key={entry.repo} className="rounded-lg border p-3">
@@ -760,7 +739,7 @@ function BlastRadiusList({ owner, repo }: { owner: string; repo: string }) {
                   {entry.repo}
                 </Link>
                 <p className="text-xs text-muted-foreground">
-                  {entry.files.length} reference{entry.files.length !== 1 ? "s" : ""}
+                  {pluralize("{count} reference", "{count} references", entry.files.length)}
                 </p>
               </div>
             )

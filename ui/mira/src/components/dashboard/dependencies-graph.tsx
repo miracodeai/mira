@@ -1,3 +1,5 @@
+import { useI18n } from "@/i18n"
+import { useGraphLabels } from "./use-graph-labels"
 import dagre from "dagre"
 import {
   ReactFlow,
@@ -49,6 +51,7 @@ const MAX_FILES = 25
 const MAX_EXTERNAL = 20
 
 function DepNode({ data }: NodeProps<Node<DepNodeData>>) {
+  const { t, plural } = useI18n()
   const style = KIND_STYLES[data.kind]
   return (
     <div
@@ -65,7 +68,7 @@ function DepNode({ data }: NodeProps<Node<DepNodeData>>) {
         position={Position.Right}
         className="!h-2 !w-2 !border-0 !bg-zinc-500"
       />
-      <div className={`text-xs font-bold ${style.text}`}>{style.tag}</div>
+      <div className={`text-xs font-bold ${style.text}`}>{t(style.tag)}</div>
       <div className="truncate text-sm font-medium text-zinc-100">
         {data.kind === "file"
           ? (data.label as string).split("/").pop()
@@ -78,7 +81,7 @@ function DepNode({ data }: NodeProps<Node<DepNodeData>>) {
       )}
       {data.refCount && data.refCount > 1 && (
         <div className="mt-1 text-[10px] text-zinc-400">
-          {data.refCount} refs
+          {plural("{count} ref", "{count} refs", data.refCount)}
         </div>
       )}
     </div>
@@ -106,6 +109,8 @@ export function DependenciesGraph({
   imports: ImportEdge[]
   externalRefs: ExternalRef[]
 }) {
+  const graphLabels = useGraphLabels()
+  const { t } = useI18n()
   const { nodes, edges, truncatedCount } = useMemo(() => {
     // Count how "connected" each file is, for ranking when we truncate.
     const connectionCount = new Map<string, number>()
@@ -243,7 +248,7 @@ export function DependenciesGraph({
   if (nodes.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        No dependencies detected yet.
+        {t("No dependencies detected yet.")}
       </p>
     )
   }
@@ -252,6 +257,7 @@ export function DependenciesGraph({
     <div className="space-y-2">
       <div className="h-[500px] w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
         <ReactFlow
+          ariaLabelConfig={graphLabels}
           nodes={n}
           edges={e}
           onNodesChange={onNodesChange}
@@ -274,14 +280,12 @@ export function DependenciesGraph({
       </div>
       {truncatedCount > 0 && (
         <p className="text-xs text-muted-foreground">
-          Showing the {MAX_FILES} most connected files of{" "}
-          {MAX_FILES + truncatedCount}. Dashed edges indicate external
-          dependencies.
+          {t("Showing the {limit} most connected files of {total}. Dashed edges indicate external dependencies.", { limit: MAX_FILES, total: MAX_FILES + truncatedCount })}
         </p>
       )}
       {truncatedCount === 0 && (
         <p className="text-xs text-muted-foreground">
-          Dashed edges indicate external dependencies.
+          {t("Dashed edges indicate external dependencies.")}
         </p>
       )}
     </div>

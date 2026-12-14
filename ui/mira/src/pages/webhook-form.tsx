@@ -13,6 +13,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox"
 import { ConfirmButton } from "@/components/ui/confirm-button"
 import { Input } from "@/components/ui/input"
+import { useI18n } from "@/i18n"
 import { api } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 
@@ -35,6 +36,7 @@ function parseDetail(e: unknown): string {
 }
 
 export function WebhookFormPage() {
+  const { t } = useI18n()
   const { user } = useAuth()
   const navigate = useNavigate()
   const { id } = useParams()
@@ -83,7 +85,7 @@ export function WebhookFormPage() {
   if (!user?.is_admin) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
-        Admin access required.
+        {t("Admin access required.")}
       </div>
     )
   }
@@ -145,43 +147,43 @@ export function WebhookFormPage() {
         onClick={() => navigate("/settings/webhooks")}
         className="flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
       >
-        <ChevronLeft className="h-4 w-4" /> Webhooks
+        <ChevronLeft className="h-4 w-4" /> {t("Webhooks")}
       </button>
 
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          {isEdit ? "Edit webhook" : "Add webhook"}
+          {isEdit ? t("Edit webhook") : t("Add webhook")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Send events to any HTTPS endpoint when Mira reviews or indexes.
+          {t("Send events to any HTTPS endpoint when Mira reviews or indexes.")}
         </p>
       </div>
 
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+          <Loader2 className="h-4 w-4 animate-spin" /> {t("Loading…")}
         </div>
       ) : (
         <>
           <Card>
             <CardHeader>
-              <CardTitle>Details</CardTitle>
+              <CardTitle>{t("Details")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium" htmlFor="wh-name">
-                  Name
+                  {t("Name")}
                 </label>
                 <Input
                   id="wh-name"
-                  placeholder="e.g. Engineering reviews"
+                  placeholder={t("e.g. Engineering reviews")}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
               </div>
               <div className="space-y-2">
                 <label className="text-sm font-medium" htmlFor="wh-url">
-                  Endpoint URL
+                  {t("Endpoint URL")}
                 </label>
                 <Input
                   id="wh-url"
@@ -190,9 +192,7 @@ export function WebhookFormPage() {
                   onChange={(e) => setUrl(e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Any HTTPS endpoint works. Slack and Teams URLs are
-                  auto-formatted; everything else receives a generic JSON
-                  payload.
+                  {t("Any HTTPS endpoint works. Slack and Teams URLs are auto-formatted; everything else receives a generic JSON payload.")}
                 </p>
               </div>
             </CardContent>
@@ -200,9 +200,9 @@ export function WebhookFormPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle>Events</CardTitle>
+              <CardTitle>{t("Events")}</CardTitle>
               <CardDescription>
-                Choose which events trigger this webhook.
+                {t("Choose which events trigger this webhook.")}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
@@ -224,9 +224,9 @@ export function WebhookFormPage() {
                       onCheckedChange={() => toggle(ev.value)}
                     />
                     <div className="space-y-0.5">
-                      <div className="text-sm font-medium">{ev.label}</div>
+                      <div className="text-sm font-medium">{t(ev.label)}</div>
                       <div className="text-xs text-muted-foreground">
-                        {ev.description}
+                        {t(ev.description)}
                       </div>
                     </div>
                   </label>
@@ -246,7 +246,7 @@ export function WebhookFormPage() {
                   : "text-sm text-destructive"
               }
             >
-              {testResult.ok ? "Test delivered" : "Test failed"} —{" "}
+              {testResult.ok ? t("Test delivered") : t("Test failed")} —{" "}
               {testResult.detail}
             </p>
           )}
@@ -258,13 +258,13 @@ export function WebhookFormPage() {
                 disabled={saving || selected.length === 0 || !url.trim()}
               >
                 {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {isEdit ? "Save changes" : "Create webhook"}
+                {isEdit ? t("Save changes") : t("Create webhook")}
               </Button>
               <Button
                 variant="ghost"
                 onClick={() => navigate("/settings/webhooks")}
               >
-                Cancel
+                {t("Cancel")}
               </Button>
             </div>
             {isEdit && (
@@ -275,18 +275,18 @@ export function WebhookFormPage() {
                   ) : (
                     <Send className="mr-2 h-4 w-4" />
                   )}
-                  Send test
+                  {t("Send test")}
                 </Button>
                 <ConfirmButton
                   variant="ghost"
                   className="text-destructive"
-                  dialogTitle="Delete webhook?"
-                  dialogDescription={`"${name || "Untitled"}" will stop receiving events. This can't be undone.`}
-                  confirmLabel="Delete"
+                  dialogTitle={t("Delete webhook?")}
+                  dialogDescription={t('"{name}" will stop receiving events. This can\'t be undone.', { name: name || t("Untitled") })}
+                  confirmLabel={t("Delete")}
                   destructive
                   onConfirm={remove}
                 >
-                  <Trash2 className="mr-2 h-4 w-4" /> Delete
+                  <Trash2 className="mr-2 h-4 w-4" /> {t("Delete")}
                 </ConfirmButton>
               </div>
             )}

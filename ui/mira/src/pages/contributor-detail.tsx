@@ -15,6 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { useI18n } from "@/i18n"
 import { api } from "@/lib/api"
 import { useAsync } from "@/lib/hooks"
 
@@ -29,17 +30,18 @@ function Stat({ label, value }: { label: string; value: string | number }) {
   )
 }
 
-function fmtDuration(secs: number | null): string {
+function fmtDuration(secs: number | null, t: ReturnType<typeof useI18n>["t"]): string {
   if (secs == null) return "—"
-  if (secs < 60) return "<1m"
+  if (secs < 60) return t("<1m")
   const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins}m`
+  if (mins < 60) return t("{n}m", { n: mins })
   const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h`
-  return `${Math.floor(hours / 24)}d`
+  if (hours < 24) return t("{n}h", { n: hours })
+  return t("{n}d", { n: Math.floor(hours / 24) })
 }
 
 export function ContributorDetailPage() {
+  const { t, plural, locale } = useI18n()
   const { login } = useParams<{ login: string }>()
   const { data, loading, error } = useAsync(() => api.getContributor(login!), [login])
   // Review responsiveness for this person (leads the page).
@@ -63,9 +65,9 @@ export function ContributorDetailPage() {
           className="inline-flex items-center text-sm text-muted-foreground hover:text-foreground"
         >
           <ChevronLeft className="h-4 w-4" />
-          Reviewers
+          {t("Reviewers")}
         </Link>
-        <p className="text-sm text-destructive">{error ?? "Contributor not found"}</p>
+        <p className="text-sm text-destructive">{error ?? t("Contributor not found")}</p>
       </div>
     )
   }
@@ -83,7 +85,7 @@ export function ContributorDetailPage() {
         className="inline-flex items-center text-sm text-muted-foreground hover:text-foreground"
       >
         <ChevronLeft className="h-4 w-4" />
-        Reviewers
+        {t("Reviewers")}
       </Link>
 
       {/* Header */}
@@ -95,7 +97,7 @@ export function ContributorDetailPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
             {c.login}
-            {c.is_bot && <Badge variant="outline">bot</Badge>}
+            {c.is_bot && <Badge variant="outline">{t("bot")}</Badge>}
           </h1>
           {c.display_name && <p className="text-sm text-muted-foreground">{c.display_name}</p>}
         </div>
@@ -104,40 +106,40 @@ export function ContributorDetailPage() {
       {/* Review responsiveness — leads the page */}
       <div className="space-y-2">
         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          Reviewing
+          {t("Reviewing")}
         </p>
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Stat label="Pending reviews" value={me?.pending ?? 0} />
+          <Stat label={t("Pending reviews")} value={me?.pending ?? 0} />
           <Stat
-            label="Median response"
+            label={t("Median response")}
             value={
-              me?.median_response_secs == null ? "—" : `~${fmtDuration(me.median_response_secs)}`
+              me?.median_response_secs == null ? "—" : `~${fmtDuration(me.median_response_secs, t)}`
             }
           />
-          <Stat label="Reviews given (30d)" value={me?.reviews ?? 0} />
-          <Stat label="Reviews given (all time)" value={c.reviews.toLocaleString()} />
+          <Stat label={t("Reviews given (30d)")} value={me?.reviews ?? 0} />
+          <Stat label={t("Reviews given (all time)")} value={c.reviews.toLocaleString(locale)} />
         </div>
       </div>
 
       {/* Authoring — secondary */}
       <div className="space-y-2">
         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          Authoring
+          {t("Authoring")}
         </p>
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-          <Stat label="Commits" value={c.commits.toLocaleString()} />
-          <Stat label="PRs opened" value={c.prs_opened.toLocaleString()} />
-          <Stat label="PRs merged" value={c.prs_merged.toLocaleString()} />
-          <Stat label="Lines added" value={c.additions.toLocaleString()} />
-          <Stat label="Repos" value={c.repos_touched} />
+          <Stat label={t("Commits")} value={c.commits.toLocaleString(locale)} />
+          <Stat label={t("PRs opened")} value={c.prs_opened.toLocaleString(locale)} />
+          <Stat label={t("PRs merged")} value={c.prs_merged.toLocaleString(locale)} />
+          <Stat label={t("Lines added")} value={c.additions.toLocaleString(locale)} />
+          <Stat label={t("Repos")} value={c.repos_touched} />
         </div>
       </div>
 
       {/* Heatmap */}
       <Card>
         <CardHeader>
-          <CardTitle>Contribution activity</CardTitle>
-          <CardDescription>Commits, PRs, and reviews over the last year</CardDescription>
+          <CardTitle>{t("Contribution activity")}</CardTitle>
+          <CardDescription>{t("Commits, PRs, and reviews over the last year")}</CardDescription>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           <ContributionHeatmap days={heatmap} />
@@ -148,18 +150,18 @@ export function ContributorDetailPage() {
         {/* Per-repo breakdown */}
         <Card>
           <CardHeader>
-            <CardTitle>Where they contribute</CardTitle>
-            <CardDescription>Activity per repository</CardDescription>
+            <CardTitle>{t("Where they contribute")}</CardTitle>
+            <CardDescription>{t("Activity per repository")}</CardDescription>
           </CardHeader>
           <CardContent>
             {repos.length > 0 ? (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Repository</TableHead>
-                    <TableHead className="text-right">Commits</TableHead>
-                    <TableHead className="text-right">PRs</TableHead>
-                    <TableHead className="text-right">Reviews</TableHead>
+                    <TableHead>{t("Repository")}</TableHead>
+                    <TableHead className="text-right">{t("Commits")}</TableHead>
+                    <TableHead className="text-right">{t("PRs")}</TableHead>
+                    <TableHead className="text-right">{t("Reviews")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -175,24 +177,24 @@ export function ContributorDetailPage() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center justify-end gap-2">
-                          <span className="tabular-nums">{r.commits}</span>
+                          <span className="tabular-nums">{r.commits.toLocaleString(locale)}</span>
                           <BarGauge
                             value={r.commits}
                             max={maxRepoCommits}
-                            label={`${r.commits} commits`}
+                            label={plural("{count} commit", "{count} commits", r.commits)}
                           />
                         </div>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {r.prs_merged}/{r.prs_opened}
+                        {r.prs_merged.toLocaleString(locale)}/{r.prs_opened.toLocaleString(locale)}
                       </TableCell>
-                      <TableCell className="text-right tabular-nums">{r.reviews}</TableCell>
+                      <TableCell className="text-right tabular-nums">{r.reviews.toLocaleString(locale)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
             ) : (
-              <p className="text-sm text-muted-foreground">No per-repo activity recorded.</p>
+              <p className="text-sm text-muted-foreground">{t("No per-repo activity recorded.")}</p>
             )}
           </CardContent>
         </Card>
@@ -200,27 +202,26 @@ export function ContributorDetailPage() {
         {/* Review quality — Mira's differentiated signal */}
         <Card>
           <CardHeader>
-            <CardTitle>Review quality</CardTitle>
-            <CardDescription>How Mira&apos;s reviews landed on their PRs</CardDescription>
+            <CardTitle>{t("Review quality")}</CardTitle>
+            <CardDescription>{t("How Mira's reviews landed on their PRs")}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-3 gap-4">
-              <Stat label="Blockers raised" value={quality.blockers.toLocaleString()} />
-              <Stat label="Warnings raised" value={quality.warnings.toLocaleString()} />
-              <Stat label="Suggestions" value={quality.suggestions.toLocaleString()} />
+              <Stat label={t("Blockers raised")} value={quality.blockers.toLocaleString(locale)} />
+              <Stat label={t("Warnings raised")} value={quality.warnings.toLocaleString(locale)} />
+              <Stat label={t("Suggestions")} value={quality.suggestions.toLocaleString(locale)} />
             </div>
             <div className="rounded-lg border p-4">
               <div className="flex items-baseline justify-between">
-                <p className="text-sm font-medium">Feedback accept rate</p>
+                <p className="text-sm font-medium">{t("Feedback accept rate")}</p>
                 <p className="text-sm tabular-nums text-muted-foreground">
-                  {quality.feedback_accepted}/
-                  {quality.feedback_accepted + quality.feedback_rejected} accepted
+                  {t("{accepted}/{total} accepted", { accepted: quality.feedback_accepted, total: quality.feedback_accepted + quality.feedback_rejected })}
                 </p>
               </div>
               <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
                 <div className="h-full bg-primary" style={{ width: `${acceptPct}%` }} />
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">{acceptPct}% accepted</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t("{pct}% accepted", { pct: acceptPct })}</p>
             </div>
           </CardContent>
         </Card>

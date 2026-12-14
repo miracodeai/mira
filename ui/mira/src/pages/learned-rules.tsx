@@ -1,3 +1,5 @@
+import { relativeTime } from "@/lib/format-review-time"
+import { getLocale, t, useI18n } from "@/i18n"
 import {
   Brain,
   Check,
@@ -82,14 +84,14 @@ function AddedBy({
 }) {
   if (rule.created_by) {
     return (
-      <span className="flex items-center gap-1.5" title={`Added by ${rule.created_by}`}>
+      <span className="flex items-center gap-1.5" title={t("Added by {user}", { user: rule.created_by })}>
         <UserAvatar seed={rule.created_by} className="h-5 w-5" />
         {withName && <span className="truncate text-xs">{rule.created_by}</span>}
       </span>
     )
   }
   return (
-    <span className="flex items-center gap-1.5" title="Synthesized by Mira">
+    <span className="flex items-center gap-1.5" title={t("Synthesized by Mira")}>
       <span className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary/10 ring-1 ring-primary/20">
         <img src="/logo.png" alt="Mira" className="hidden h-3 w-3 dark:block" />
         <img src="/logo-light.png" alt="Mira" className="h-3 w-3 dark:hidden" />
@@ -101,24 +103,12 @@ function AddedBy({
 
 function formatDate(epochSeconds: number) {
   if (!epochSeconds) return "—"
-  return new Date(epochSeconds * 1000).toLocaleString()
-}
-
-function relativeTime(epochSeconds: number) {
-  if (!epochSeconds) return "—"
-  const s = Math.floor(Date.now() / 1000 - epochSeconds)
-  if (s < 60) return "just now"
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m ago`
-  const h = Math.floor(m / 60)
-  if (h < 24) return `${h}h ago`
-  const d = Math.floor(h / 24)
-  if (d < 30) return `${d}d ago`
-  return new Date(epochSeconds * 1000).toLocaleDateString()
+  return new Date(epochSeconds * 1000).toLocaleString(getLocale())
 }
 
 export function LearnedRulesPage() {
-  useDocumentTitle("Learnings")
+  useI18n()
+  useDocumentTitle(t("Learnings"))
   const { user } = useAuth()
   const isAdmin = !!user?.is_admin
   const username = user?.username ?? ""
@@ -212,7 +202,7 @@ export function LearnedRulesPage() {
         if (successMsg) toast.success(successMsg)
       })
       .catch((e) =>
-        toast.error("Action failed", {
+        toast.error(t("Action failed"), {
           description: e instanceof Error ? e.message : String(e),
         }),
       )
@@ -237,20 +227,20 @@ export function LearnedRulesPage() {
   const approveSel = () => {
     if (!selected) return
     const advance = computeNextPending()
-    act(() => api.approveLearnedRule(selected.owner, selected.repo, selected.id), "Approved")
+    act(() => api.approveLearnedRule(selected.owner, selected.repo, selected.id), t("Approved"))
       .then(advance)
   }
   const rejectSel = () => {
     if (!selected) return
     const advance = computeNextPending()
-    act(() => api.rejectLearnedRule(selected.owner, selected.repo, selected.id), "Rejected")
+    act(() => api.rejectLearnedRule(selected.owner, selected.repo, selected.id), t("Rejected"))
       .then(advance)
   }
   const toggleSel = (active: boolean) => {
     if (!selected) return
     act(
       () => api.setLearnedRuleActive(selected.owner, selected.repo, selected.id, active),
-      active ? "Enabled" : "Disabled",
+      active ? t("Enabled") : t("Disabled"),
     )
     setSelected({ ...selected, active })
   }
@@ -262,8 +252,8 @@ export function LearnedRulesPage() {
       <div className="relative flex-1">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
-          aria-label="Filter learnings"
-          placeholder="Filter learnings…"
+          aria-label={t("Filter learnings")}
+          placeholder={t("Filter learnings…")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className={cn("pl-8", query && ACTIVE_FILTER)}
@@ -278,18 +268,18 @@ export function LearnedRulesPage() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All statuses</SelectItem>
-            <SelectItem value="enabled">Enabled</SelectItem>
-            <SelectItem value="disabled">Disabled</SelectItem>
+            <SelectItem value="all">{t("All statuses")}</SelectItem>
+            <SelectItem value="enabled">{t("Enabled")}</SelectItem>
+            <SelectItem value="disabled">{t("Disabled")}</SelectItem>
           </SelectContent>
         </Select>
       )}
       <Select value={repoFilter} onValueChange={setRepoFilter}>
         <SelectTrigger className={cn("sm:w-64", repoFilter !== ALL_REPOS && ACTIVE_FILTER)}>
-          <SelectValue placeholder="All repos" />
+          <SelectValue placeholder={t("All repos")} />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={ALL_REPOS}>All repos</SelectItem>
+          <SelectItem value={ALL_REPOS}>{t("All repos")}</SelectItem>
           {repoOptions.map((r) => (
             <SelectItem key={r} value={r}>
               <span className="flex items-center gap-1.5">
@@ -305,11 +295,11 @@ export function LearnedRulesPage() {
         size="sm"
         onClick={refresh}
         disabled={loading}
-        title="Refresh"
-        aria-label="Refresh learnings"
+        title={t("Refresh")}
+        aria-label={t("Refresh learnings")}
       >
         <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
-        Refresh
+        {t("Refresh")}
       </Button>
     </div>
   )
@@ -322,22 +312,21 @@ export function LearnedRulesPage() {
     <div className="flex h-[calc(100svh-3rem)] flex-col gap-4 overflow-hidden p-6">
       <div className="flex shrink-0 items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Learnings</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("Learnings")}</h1>
           <p className="text-sm text-muted-foreground">
-            What Mira has learned from your team's PR feedback. Approved learnings
-            inject into every review automatically.
+            {t("What Mira has learned from your team's PR feedback. Approved learnings inject into every review automatically.")}
           </p>
         </div>
         <Button size="sm" onClick={() => navigate("/learnings/new")}>
-          <Plus className="mr-1 h-4 w-4" /> Add learning
+          <Plus className="mr-1 h-4 w-4" /> {t("Add learning")}
         </Button>
       </div>
 
       {firstLoad ? (
-        <div className="text-sm text-muted-foreground">Loading…</div>
+        <div className="text-sm text-muted-foreground">{t("Loading…")}</div>
       ) : error ? (
         <div className="text-sm text-destructive">
-          Couldn't load learnings: {error}
+          {t("Couldn't load learnings:")} {error}
         </div>
       ) : (
         <Tabs
@@ -347,13 +336,13 @@ export function LearnedRulesPage() {
         >
           <TabsList className="shrink-0">
             <TabsTrigger value="approved">
-              Approved
+              {t("Approved")}
               <Badge variant="secondary" className="ml-2 tabular-nums">
                 {approved.length}
               </Badge>
             </TabsTrigger>
             <TabsTrigger value="pending">
-              Pending
+              {t("Pending")}
               <Badge
                 variant={pending.length ? "default" : "secondary"}
                 className="ml-2 tabular-nums"
@@ -376,8 +365,7 @@ export function LearnedRulesPage() {
               >
                 <Clock className="h-3 w-3 shrink-0" />
                 <span>
-                  <span className="font-medium">{pending.length}</span> awaiting
-                  approval
+                  {t("{count} awaiting approval", { count: pending.length })}
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 shrink-0" />
               </button>
@@ -397,7 +385,7 @@ export function LearnedRulesPage() {
             {!isAdmin && (
               <div className="flex items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
                 <Lock className="h-3 w-3 shrink-0" />
-                Only admins can approve learnings.
+                {t("Only admins can approve learnings.")}
               </div>
             )}
             <LearningsTable
@@ -429,7 +417,7 @@ export function LearnedRulesPage() {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <StatusBadge rule={selected} />
-                <Button variant="ghost" size="icon-sm" onClick={closeDetail} aria-label="Close">
+                <Button variant="ghost" size="icon-sm" onClick={closeDetail} aria-label={t("Close")}>
                   <X />
                 </Button>
               </div>
@@ -440,10 +428,10 @@ export function LearnedRulesPage() {
                 {isAdmin && selected.status === "pending" ? (
                   <>
                     <Button onClick={approveSel}>
-                      <Check className="mr-1 h-4 w-4" /> Approve
+                      <Check className="mr-1 h-4 w-4" /> {t("Approve")}
                     </Button>
                     <Button variant="outline" onClick={rejectSel}>
-                      <X className="mr-1 h-4 w-4" /> Reject
+                      <X className="mr-1 h-4 w-4" /> {t("Reject")}
                     </Button>
                   </>
                 ) : isAdmin && selected.status === "approved" ? (
@@ -452,22 +440,22 @@ export function LearnedRulesPage() {
                       variant="destructive"
                       destructive
                       className="ring-1 ring-inset ring-destructive/30"
-                      dialogTitle="Disable learning?"
-                      dialogDescription="It will stop influencing reviews until you re-enable it."
-                      confirmLabel="Disable"
+                      dialogTitle={t("Disable learning?")}
+                      dialogDescription={t("It will stop influencing reviews until you re-enable it.")}
+                      confirmLabel={t("Disable")}
                       onConfirm={() => toggleSel(false)}
                     >
-                      <Power className="mr-1 h-4 w-4" /> Disable
+                      <Power className="mr-1 h-4 w-4" /> {t("Disable")}
                     </ConfirmButton>
                   ) : (
                     <Button onClick={() => toggleSel(true)}>
-                      <Power className="mr-1 h-4 w-4" /> Enable
+                      <Power className="mr-1 h-4 w-4" /> {t("Enable")}
                     </Button>
                   )
                 ) : null}
                 {canEdit(selected) && (
                   <Button variant="outline" onClick={() => navigate(editHref(selected))}>
-                    <Pencil className="mr-1 h-4 w-4" /> Edit
+                    <Pencil className="mr-1 h-4 w-4" /> {t("Edit")}
                   </Button>
                 )}
               </div>
@@ -476,22 +464,22 @@ export function LearnedRulesPage() {
             <div className="flex-1 space-y-6 overflow-y-auto p-6">
               <div>
                 <h3 className="mb-2 text-xs font-medium uppercase text-muted-foreground">
-                  Learning
+                  {t("Learning")}
                 </h3>
                 <p className="whitespace-pre-wrap text-sm">{selected.rule_text}</p>
               </div>
               <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-                <Meta label="Repo" value={`${selected.owner}/${selected.repo}`} />
-                <Meta label="Category" value={selected.category || "—"} />
-                <Meta label="Path pattern" value={selected.path_pattern || "Any"} />
+                <Meta label={t("Repo")} value={`${selected.owner}/${selected.repo}`} />
+                <Meta label={t("Category")} value={selected.category || "—"} />
+                <Meta label={t("Path pattern")} value={selected.path_pattern || t("Any")} />
                 <Meta
-                  label="Source"
-                  value={SIGNAL_LABEL[selected.source_signal] ?? selected.source_signal}
+                  label={t("Source")}
+                  value={SIGNAL_LABEL[selected.source_signal] ? t(SIGNAL_LABEL[selected.source_signal]) : selected.source_signal}
                 />
-                <Meta label="Samples" value={String(selected.sample_count)} />
-                <Meta label="Updated" value={formatDate(selected.updated_at)} />
+                <Meta label={t("Samples")} value={String(selected.sample_count)} />
+                <Meta label={t("Updated")} value={formatDate(selected.updated_at)} />
                 <div>
-                  <dt className="text-xs text-muted-foreground">Added by</dt>
+                  <dt className="text-xs text-muted-foreground">{t("Added by")}</dt>
                   <dd className="mt-1">
                     <AddedBy rule={selected} withName />
                   </dd>
@@ -582,7 +570,7 @@ function LearningsTable({
       <Card className="flex min-h-0 flex-1 flex-col">
         <CardContent className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
           <Brain className="h-8 w-8 text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">No learnings here.</p>
+          <p className="text-sm text-muted-foreground">{t("No learnings here.")}</p>
         </CardContent>
       </Card>
     )
@@ -597,11 +585,11 @@ function LearningsTable({
         >
           <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_var(--border)]">
             <TableRow>
-            <SortHead label="Repo" sortKey="repo" sort={sort} onSort={toggleSort} className="w-56" />
-            <SortHead label="Learning" sortKey="learning" sort={sort} onSort={toggleSort} />
-            <SortHead label="Status" sortKey="status" sort={sort} onSort={toggleSort} className="w-28" />
-            <TableHead className="w-40">Created by</TableHead>
-            <SortHead label="Updated" sortKey="updated" sort={sort} onSort={toggleSort} className="w-28" />
+            <SortHead label={t("Repo")} sortKey="repo" sort={sort} onSort={toggleSort} className="w-56" />
+            <SortHead label={t("Learning")} sortKey="learning" sort={sort} onSort={toggleSort} />
+            <SortHead label={t("Status")} sortKey="status" sort={sort} onSort={toggleSort} className="w-28" />
+            <TableHead className="w-40">{t("Created by")}</TableHead>
+            <SortHead label={t("Updated")} sortKey="updated" sort={sort} onSort={toggleSort} className="w-28" />
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -660,10 +648,10 @@ function LearningsTable({
       <div className="flex shrink-0 items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
         <div className="flex items-center gap-3">
           <span>
-            {rangeStart}–{rangeEnd} of {sorted.length}
+            {rangeStart}–{rangeEnd} {t("of")} {sorted.length}
           </span>
           <div className="flex items-center gap-1.5">
-            <span>Rows:</span>
+            <span>{t("Rows:")}</span>
             <Select value={String(pageSize)} onValueChange={(v) => setPageSize(Number(v))}>
               <SelectTrigger className="h-7 w-[4.25rem] text-xs">
                 <SelectValue />
@@ -680,14 +668,14 @@ function LearningsTable({
         </div>
         <div className="flex items-center gap-2">
           <span className="tabular-nums">
-            Page {safePage + 1} / {totalPages}
+            {t("Page")} {safePage + 1} / {totalPages}
           </span>
           <Button
             variant="outline"
             size="icon-sm"
             onClick={() => setPage((p) => Math.max(0, p - 1))}
             disabled={safePage === 0}
-            aria-label="Previous page"
+            aria-label={t("Previous page")}
           >
             <ChevronLeft />
           </Button>
@@ -696,7 +684,7 @@ function LearningsTable({
             size="icon-sm"
             onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
             disabled={safePage >= totalPages - 1}
-            aria-label="Next page"
+            aria-label={t("Next page")}
           >
             <ChevronRight />
           </Button>
@@ -713,14 +701,14 @@ function StatusBadge({ rule }: { rule: OrgLearnedRuleModel }) {
         variant="outline"
         className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
       >
-        Pending
+        {t("Pending")}
       </Badge>
     )
   }
   if (rule.status === "rejected") {
     return (
       <Badge variant="outline" className="text-muted-foreground">
-        Rejected
+        {t("Rejected")}
       </Badge>
     )
   }
@@ -729,11 +717,11 @@ function StatusBadge({ rule }: { rule: OrgLearnedRuleModel }) {
       variant="outline"
       className="border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
     >
-      Enabled
+      {t("Enabled")}
     </Badge>
   ) : (
     <Badge variant="outline" className="text-muted-foreground">
-      Disabled
+      {t("Disabled")}
     </Badge>
   )
 }
@@ -758,7 +746,7 @@ function SortHead({
       <button
         type="button"
         onClick={() => onSort(sortKey)}
-        aria-label={`Sort by ${label}`}
+        aria-label={t("Sort by {label}", { label })}
         className={cn(
           "inline-flex items-center gap-1 transition-colors hover:text-foreground",
           active ? "text-foreground" : "text-muted-foreground",

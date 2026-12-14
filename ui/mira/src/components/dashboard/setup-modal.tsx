@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -19,10 +20,14 @@ import {
 } from "@/components/ui/tooltip"
 import { api, type RepoListItem } from "@/lib/api"
 
-function formatCost(usd: number): string {
-  if (usd === 0) return "$0"
-  if (usd < 0.01) return "~<$0.01"
-  return `~$${usd.toFixed(2)}`
+function formatCost(usd: number, locale: string): string {
+  const format = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: usd === 0 ? 0 : 2,
+  })
+  if (usd === 0) return format.format(0)
+  return usd < 0.01 ? `~<${format.format(0.01)}` : `~${format.format(usd)}`
 }
 
 export function SetupModal({
@@ -32,6 +37,7 @@ export function SetupModal({
   open: boolean
   onComplete: () => void
 }) {
+  const { t, plural, locale } = useI18n()
   const [repos, setRepos] = useState<RepoListItem[]>([])
   const [indexingModel, setIndexingModel] = useState("")
   const [estimate, setEstimate] = useState<{
@@ -107,7 +113,7 @@ export function SetupModal({
       .finally(() => onComplete())
   }
 
-  const orgName = repos.length > 0 ? repos[0].owner : "your organization"
+  const orgName = repos.length > 0 ? repos[0].owner : t("your organization")
   const totalFiles = estimate?.file_count ?? 0
   const hasFileCounts = totalFiles > 0
 
@@ -134,11 +140,11 @@ export function SetupModal({
             <img src="/logo.png" alt="Mira" className="hidden h-8 w-8 dark:block" />
             <img src="/logo-light.png" alt="Mira" className="h-8 w-8 dark:hidden" />
             <div>
-              <DialogTitle>Set up {orgName}</DialogTitle>
+              <DialogTitle>{t("Set up {organization}", { organization: orgName })}</DialogTitle>
               <DialogDescription>
                 {loading
-                  ? "Loading repositories..."
-                  : `${repos.length} ${repos.length === 1 ? "repository" : "repositories"} ready to index`}
+                  ? t("Loading repositories...")
+                  : plural("{count} repository ready to index", "{count} repositories ready to index", repos.length)}
               </DialogDescription>
             </div>
           </div>
@@ -179,7 +185,7 @@ export function SetupModal({
                     </div>
                     {r.file_count_estimate > 0 && (
                       <span className="text-xs text-muted-foreground">
-                        {r.file_count_estimate} files
+                        {plural("{count} file", "{count} files", r.file_count_estimate)}
                       </span>
                     )}
                   </div>
@@ -190,65 +196,60 @@ export function SetupModal({
             {/* Cost + model info */}
             <div className="rounded-lg border bg-muted/30 p-3">
               <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Estimated cost</span>
+                <span className="text-muted-foreground">{t("Estimated cost")}</span>
                 {estimate ? (
                   estimate.file_count > 0 ? (
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Badge variant="secondary" className="cursor-help">
-                          {formatCost(estimate.estimated_usd)}
+                          {formatCost(estimate.estimated_usd, locale)}
                         </Badge>
                       </TooltipTrigger>
                       <TooltipContent className="max-w-xs">
-                        <p className="mb-1 font-medium">Rough estimate</p>
+                        <p className="mb-1 font-medium">{t("Rough estimate")}</p>
                         <p className="text-xs">
-                          Based on ~800 input + 400 output tokens per file. Actual
-                          cost varies with file size, symbol density, and retries.
+                          {t("Based on ~800 input + 400 output tokens per file. Actual cost varies with file size, symbol density, and retries.")}
                         </p>
                         <div className="mt-2 space-y-0.5 text-xs">
-                          <div>Input: {estimate.input_tokens.toLocaleString()} tokens</div>
-                          <div>Output: {estimate.output_tokens.toLocaleString()} tokens</div>
+                          <div>{t("Input: {count} tokens", { count: estimate.input_tokens.toLocaleString(locale) })}</div>
+                          <div>{t("Output: {count} tokens", { count: estimate.output_tokens.toLocaleString(locale) })}</div>
                         </div>
                       </TooltipContent>
                     </Tooltip>
                   ) : (
-                    <Badge variant="secondary">No indexable files</Badge>
+                    <Badge variant="secondary">{t("No indexable files")}</Badge>
                   )
                 ) : (
                   <Badge variant="secondary" className="gap-1.5">
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    Calculating
+                    {t("Calculating")}
                   </Badge>
                 )}
               </div>
               <div className="mt-2 flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Model</span>
+                <span className="text-muted-foreground">{t("Model")}</span>
                 <span className="font-mono text-xs">{indexingModel}</span>
               </div>
               {hasFileCounts && estimate && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                  {totalFiles} files · ~
-                  {Math.round(
-                    (estimate.input_tokens + estimate.output_tokens) / 1000,
-                  )}
-                  K tokens
+                  {plural("{count} file", "{count} files", totalFiles)} · {t("~{count}K tokens", { count: Math.round((estimate.input_tokens + estimate.output_tokens) / 1000) })}
                 </p>
               )}
             </div>
 
             <p className="text-xs text-muted-foreground">
-              {helpText}
+              {t(helpText)}
             </p>
           </>
         )}
 
         <DialogFooter className="gap-2">
           <Button variant="ghost" onClick={handleSkip} disabled={submitting}>
-            Skip for now
+            {t("Skip for now")}
           </Button>
           <Button onClick={handleStart} disabled={submitting || repos.length === 0 || loading}>
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Start Indexing
+            {t("Start Indexing")}
           </Button>
         </DialogFooter>
       </DialogContent>

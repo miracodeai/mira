@@ -47,7 +47,7 @@ test("shows the decision and timestamp without inventing a PR for a push", () =>
     createElement(SkippedWebhooks, { rows: [pr, push] }),
   )
   for (const text of [
-    new Date(pr.created_at * 1000).toLocaleString(),
+    new Date(pr.created_at * 1000).toLocaleString("en"),
     pr.repository,
     pr.platform,
     "#42",

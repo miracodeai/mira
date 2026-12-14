@@ -1,3 +1,4 @@
+import { getLocale, t } from "@/i18n"
 import {
   Table,
   TableBody,
@@ -16,12 +17,12 @@ export function SkippedWebhooks({ rows }: { rows: WebhookSkip[] }) {
     >
       <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_var(--border)] max-lg:sr-only">
         <TableRow>
-          <TableHead className="pl-4">Skipped at</TableHead>
-          <TableHead>Repository</TableHead>
+          <TableHead className="pl-4">{t("Skipped at")}</TableHead>
+          <TableHead>{t("Repository")}</TableHead>
           <TableHead>PR / MR</TableHead>
-          <TableHead>Event</TableHead>
-          <TableHead>Filter</TableHead>
-          <TableHead>Reason</TableHead>
+          <TableHead>{t("Event")}</TableHead>
+          <TableHead>{t("Filter")}</TableHead>
+          <TableHead>{t("Reason")}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody className="max-lg:block">
@@ -31,7 +32,7 @@ export function SkippedWebhooks({ rows }: { rows: WebhookSkip[] }) {
             className="max-lg:grid max-lg:grid-cols-[1fr_auto] max-lg:gap-1.5 max-lg:p-3 max-lg:[&>td]:p-0"
           >
             <TableCell className="pl-4 text-muted-foreground tabular-nums max-lg:col-span-2">
-              {new Date(row.created_at * 1000).toLocaleString()}
+              {new Date(row.created_at * 1000).toLocaleString(getLocale())}
             </TableCell>
             <TableCell>
               <div className="max-w-64 font-medium wrap-anywhere whitespace-normal">

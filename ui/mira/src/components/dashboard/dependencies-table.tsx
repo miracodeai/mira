@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { ChevronRight, ShieldAlert, Search } from "lucide-react"
 import { Fragment, useMemo, useState } from "react"
 
@@ -64,6 +65,7 @@ function vulnerabilityKey(kind: string, name: string, version: string): string {
 }
 
 function VulnerabilityBadge({ items }: { items: VulnerabilityModel[] }) {
+  const { t } = useI18n()
   if (!items.length) return null
   const { severity } = items.reduce((highest, item) =>
     (SEVERITY_RANK[item.severity] ?? 9) < (SEVERITY_RANK[highest.severity] ?? 9)
@@ -82,7 +84,7 @@ function VulnerabilityBadge({ items }: { items: VulnerabilityModel[] }) {
         .join("\n")}
     >
       <ShieldAlert className="h-3 w-3" />
-      {count} {severity}
+      {count} {t(severity)}
     </Badge>
   )
 }
@@ -94,6 +96,7 @@ export function DependenciesTable({
   packages: PackageModel[]
   vulnerabilities?: VulnerabilityModel[]
 }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState("")
   const [activeKind, setActiveKind] = useState<string | null>(null)
   const [devFilter, setDevFilter] = useState<DevFilter>("all")
@@ -159,10 +162,9 @@ export function DependenciesTable({
   if (packages.length === 0) {
     return (
       <div className="rounded-lg border border-dashed p-6 text-center">
-        <p className="text-sm font-medium">No packages detected</p>
+        <p className="text-sm font-medium">{t("No packages detected")}</p>
         <p className="mt-1 text-sm text-muted-foreground">
-          Mira parses package.json, requirements.txt, pyproject.toml, go.mod,
-          composer.json, and Dockerfile. Re-index this repo to populate.
+          {t("Mira parses package.json, requirements.txt, pyproject.toml, go.mod, composer.json, and Dockerfile. Re-index this repo to populate.")}
         </p>
       </div>
     )
@@ -175,7 +177,7 @@ export function DependenciesTable({
         <div className="relative flex-1 min-w-[200px] max-w-sm">
           <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Search packages..."
+            placeholder={t("Search packages...")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="pl-8"
@@ -191,7 +193,7 @@ export function DependenciesTable({
                 : "text-muted-foreground hover:bg-muted"
             }`}
           >
-            All ({packages.length})
+            {t("All ({count})", { count: packages.length })}
           </button>
           {availableKinds.map((kind) => {
             const count = packages.filter((p) => p.kind === kind).length
@@ -232,7 +234,7 @@ export function DependenciesTable({
                     : "text-muted-foreground hover:bg-muted"
                 }`}
               >
-                {label}{" "}
+                {t(label)}{" "}
                 <span
                   className={
                     active ? "opacity-70" : "text-muted-foreground/70"
@@ -251,17 +253,17 @@ export function DependenciesTable({
         <table className="w-full text-sm">
           <thead className="bg-muted/30 text-xs uppercase tracking-wide text-muted-foreground">
             <tr>
-              <th className="w-20 px-4 py-2 text-left font-medium">Kind</th>
-              <th className="px-4 py-2 text-left font-medium">Package</th>
-              <th className="w-40 px-4 py-2 text-left font-medium">Version</th>
-              <th className="px-4 py-2 text-left font-medium">Source</th>
+              <th className="w-20 px-4 py-2 text-left font-medium">{t("Kind")}</th>
+              <th className="px-4 py-2 text-left font-medium">{t("Package")}</th>
+              <th className="w-40 px-4 py-2 text-left font-medium">{t("Version")}</th>
+              <th className="px-4 py-2 text-left font-medium">{t("Source")}</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
                 <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
-                  No packages match your filter.
+                  {t("No packages match your filter.")}
                 </td>
               </tr>
             ) : (
@@ -325,8 +327,7 @@ export function DependenciesTable({
                               className={`size-3.5 shrink-0 transition-transform ${isExpanded ? "rotate-90" : ""}`}
                             />
                             <span className="sr-only">
-                              {isExpanded ? "Hide" : "Show"} versions and
-                              sources for {p.name}{" "}
+                              {t(isExpanded ? "Hide versions and sources for {name}" : "Show versions and sources for {name}", { name: p.name })}{" "}
                             </span>
                             <span className="min-w-0 break-all">
                               {version.version || "—"}
@@ -406,7 +407,7 @@ export function DependenciesTable({
 
       {filtered.length > 0 && filtered.length < packages.length && (
         <p className="text-xs text-muted-foreground">
-          Showing {filtered.length} of {packages.length}
+          {t("Showing {shown} of {total}", { shown: filtered.length, total: packages.length })}
         </p>
       )}
     </div>

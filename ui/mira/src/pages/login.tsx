@@ -11,10 +11,13 @@ import {
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { useAuth } from "@/lib/auth-context"
+import { useI18n } from "@/i18n"
+import { LanguageSwitcher } from "@/i18n/language-switcher"
 import { useDocumentTitle } from "@/lib/hooks"
 
 export function LoginPage() {
-  useDocumentTitle("Sign in")
+  const { t } = useI18n()
+  useDocumentTitle(t("Sign in"))
   const { user, loading, login } = useAuth()
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
@@ -24,7 +27,7 @@ export function LoginPage() {
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center">
-        <p className="text-sm text-muted-foreground">Loading...</p>
+        <p className="text-sm text-muted-foreground">{t("Loading...")}</p>
       </div>
     )
   }
@@ -44,20 +47,22 @@ export function LoginPage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
+      <div className="absolute top-4 right-4"><LanguageSwitcher /></div>
       <Card className="w-full max-w-sm">
         <CardHeader className="text-center">
           <img src="/logo.png" alt="Mira" className="mx-auto mb-2 hidden h-10 w-10 dark:block" />
           <img src="/logo-light.png" alt="Mira" className="mx-auto mb-2 h-10 w-10 dark:hidden" />
-          <CardTitle className="text-xl">Sign in to Mira</CardTitle>
+          <CardTitle className="text-xl">{t("Sign in to Mira")}</CardTitle>
           <CardDescription>
-            Enter your credentials to continue
+            {t("Enter your credentials to continue")}
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
               <Input
-                placeholder="Username"
+                aria-label={t("Username")}
+                placeholder={t("Username")}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 autoFocus
@@ -66,20 +71,21 @@ export function LoginPage() {
             <div className="space-y-2">
               <Input
                 type="password"
-                placeholder="Password"
+                aria-label={t("Password")}
+                placeholder={t("Password")}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
             {error && (
-              <p className="text-sm text-destructive">{error}</p>
+              <p className="text-sm text-destructive">{t(error)}</p>
             )}
             <Button
               type="submit"
               className="w-full"
               disabled={submitting || !username || !password}
             >
-              {submitting ? "Signing in..." : "Sign in"}
+              {submitting ? t("Signing in...") : t("Sign in")}
             </Button>
           </form>
         </CardContent>

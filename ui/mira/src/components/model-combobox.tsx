@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { useRef, useState, type ReactNode } from "react"
 
 import { Input } from "@/components/ui/input"
@@ -56,6 +57,7 @@ export function ModelCombobox({
   options: ModelOption[]
   configModel?: string
 }) {
+  const { t } = useI18n()
   const inputRef = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
@@ -63,7 +65,7 @@ export function ModelCombobox({
 
   const selected =
     value === "" && configModel !== undefined
-      ? `Inherit from deployment config (${configModel})`
+      ? t("Inherit from deployment config ({model})", { model: configModel })
       : (options.find((o) => o.value === value)?.label ?? value)
   const q = query.trim().toLowerCase()
   const filtered = q
@@ -98,7 +100,7 @@ export function ModelCombobox({
         role="combobox"
         aria-expanded={open}
         value={open ? query : selected}
-        placeholder="Search models…"
+        placeholder={t("Search models…")}
         onFocus={() => {
           setOpen(true)
           setQuery("")
@@ -139,7 +141,7 @@ export function ModelCombobox({
               highlighted={highlight === 0}
               onHover={() => setHighlight(0)}
             >
-              Inherit from deployment config
+              {t("Inherit from deployment config")}
               <span className="ml-2 font-mono text-xs text-muted-foreground">
                 {configModel}
               </span>
@@ -160,7 +162,7 @@ export function ModelCombobox({
               )}
               {opt.recommended && (
                 <span className="ml-auto pl-2 text-xs text-muted-foreground">
-                  Recommended
+                  {t("Recommended")}
                 </span>
               )}
             </ComboboxItem>
@@ -171,7 +173,7 @@ export function ModelCombobox({
               highlighted={highlight === rowCount - 1}
               onHover={() => setHighlight(rowCount - 1)}
             >
-              Use “{custom}”
+              {t("Use “{model}”", { model: custom })}
             </ComboboxItem>
           )}
         </div>
