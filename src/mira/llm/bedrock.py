@@ -426,8 +426,12 @@ class BedrockProvider:
         tools: list[dict],
         temperature: float | None = None,
         force_tool: str | None = None,
+        *,
+        omit_temperature: bool = False,
     ) -> str:
         """Complete using tool calling for structured output."""
+        if omit_temperature:
+            raise ValueError("Temperature omission requires an OpenAI-compatible HTTP provider")
         bedrock_tools = [_openai_tool_to_bedrock(t) for t in tools]
         forced_tool_name = force_tool or tools[0]["function"]["name"]
         tool_config = {

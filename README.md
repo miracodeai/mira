@@ -208,7 +208,8 @@ filter:
 
 → Full schema and every key: [Configuration docs](https://docs.miracode.ai/configuration).
 
-For code-index summaries over an OpenAI-compatible Chat or Responses endpoint,
+For code-index summaries and PR helpers using the indexing tier over an
+OpenAI-compatible Chat or Responses endpoint,
 `llm.indexing_temperature` defaults to `0.0`. Set it to `omit` to leave the
 temperature field out of requests, or to a finite nonnegative number supported
 by your endpoint. The dashboard's **Indexing Temperature** setting overrides

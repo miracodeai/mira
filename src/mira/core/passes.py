@@ -12,9 +12,10 @@ import json as _json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from mira.analysis.severity import mentions_security
-from mira.config import load_config
+from mira.config import LLMConfig, load_config
 from mira.dashboard.models_config import llm_config_for
 from mira.exceptions import ResponseParseError, StructuredOutputError
 from mira.llm import create_llm
@@ -29,6 +30,7 @@ from mira.llm.response_parser import (
     parse_llm_response,
 )
 from mira.llm.tool_schemas import SUBMIT_CRITIQUE_TOOL, SUBMIT_REVIEW_TOOL
+from mira.llm.utils import indexing_temperature_kwargs
 from mira.models import ChunkFailure, HunkInfo, KeyIssue, ReviewComment, Severity, WalkthroughResult
 
 logger = logging.getLogger(__name__)
@@ -511,6 +513,13 @@ def _indexing_llm(fallback: LLMProviderProtocol) -> LLMProviderProtocol:
         return fallback
 
 
+def _helper_temperature_kwargs(
+    provider: LLMProviderProtocol, review: LLMProviderProtocol
+) -> dict[str, Any]:
+    config = getattr(provider, "config", None) if provider is not review else None
+    return indexing_temperature_kwargs(config if isinstance(config, LLMConfig) else None)
+
+
 def _security_llm(fallback: LLMProviderProtocol) -> LLMProviderProtocol:
     """Build a security-tier provider, falling back to ``fallback`` on error."""
     try:
@@ -788,8 +797,8 @@ async def dependency_review_pass(
         raw = await dep_llm.complete_with_tools(
             messages=messages,
             tools=[SUBMIT_REVIEW_TOOL],
-            temperature=0.0,
             force_tool="submit_review",
+            **_helper_temperature_kwargs(dep_llm, llm),
         )
     except Exception as exc:
         # Retry on the main LLM rather than drop the pass entirely.
@@ -1035,7 +1044,7 @@ async def self_critique(
         raw = await critic_llm.complete_with_tools(
             messages=[{"role": "user", "content": critic_prompt}],
             tools=[SUBMIT_CRITIQUE_TOOL],
-            temperature=0.0,
+            **_helper_temperature_kwargs(critic_llm, llm),
         )
         data = loads_lenient(raw) if raw else {}
         if data is None:
@@ -1154,8 +1163,8 @@ async def regenerate_summary(
         text = await summary_llm.complete(
             messages=[{"role": "user", "content": prompt}],
             json_mode=False,
-            temperature=0.0,
             max_tokens=_MAX_REVIEW_SUMMARY_TOKENS,
+            **_helper_temperature_kwargs(summary_llm, llm),
         )
     except Exception as exc:
         logger.warning("Summary regen LLM call failed: %s", exc)
@@ -1208,7 +1217,7 @@ async def generate_pr_summary(
         text = await summary_llm.complete(
             messages=[{"role": "user", "content": prompt}],
             json_mode=False,
-            temperature=0.0,
+            **_helper_temperature_kwargs(summary_llm, llm),
         )
     except Exception as exc:
         logger.warning("PR summary generation failed: %s", exc)

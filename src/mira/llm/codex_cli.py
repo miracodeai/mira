@@ -304,6 +304,8 @@ class CodexCLIProvider:
         tools: list[dict],
         temperature: float | None = None,
         force_tool: str | None = None,
+        *,
+        omit_temperature: bool = False,
     ) -> str:
         prompt = self._tool_prompt(messages, tools, force_tool=force_tool)
         raw = await self._run_codex(prompt)
