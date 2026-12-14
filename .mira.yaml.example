@@ -10,6 +10,9 @@ llm:
   # Fallback model if primary fails
   fallback_model: "openai/gpt-4o-mini"
   temperature: 0.2
+  # Deployment setting (mira.yaml): include commit author names in review
+  # prompts and reviewer handles in feedback synthesis. Free text is unchanged.
+  # include_author_metadata: true
   # Code-index summaries over Chat/Responses only: 0.0 (default), omit, or a
   # finite nonnegative number supported by your endpoint. Reviewer defaults
   # and requested reasoning effort stay unchanged. Dashboard overrides win.
@@ -121,6 +124,10 @@ commands:
   # reject: {}
 
 review:
+  # Verify supported Python call-binding changes across chunks using committed
+  # source and explicit imports. Local branch review also checks a bounded set
+  # of unchanged importers. Requires code_context.
+  python_call_verification: false
   # Lines of context around hunks
   context_lines: 3
   # Maximum diff size in characters
@@ -152,3 +159,9 @@ review:
   # disable (default) = off; append = add/update the marked block, preserving the
   #   author's description; replace = set the entire body to the summary block.
   # pr_summary: "disable"
+  # Free-form instructions (max 4000 chars) added to every prompt whose output a
+  # person reads: review comments, summaries, walkthrough, replies. They steer
+  # language, tone and style only; JSON keys and response formats are unchanged.
+  # Empty (default) leaves the prompts untouched. Deployment-only: set this in
+  # `mira.yaml` or the dashboard, not in a repository's `.mira.yaml`.
+  # custom_instructions: "Keep every comment, summary and reply concise and use a formal tone."

@@ -274,6 +274,14 @@ class TestGlobalDefaults:
         assert config.llm.codex_sandbox == "read-only"
         assert config.llm.codex_timeout_seconds == 900
 
+    def test_repo_cannot_reenable_author_metadata(self, tmp_path: Path):
+        deployment = tmp_path / "mira.yaml"
+        deployment.write_text("llm:\n  include_author_metadata: false\n")
+        set_global_defaults(deployment)
+        repo = tmp_path / ".mira.yaml"
+        repo.write_text("llm:\n  include_author_metadata: true\n")
+        assert load_config(repo).llm.include_author_metadata is False
+
     def test_repo_config_cannot_override_command_policy(self, tmp_path: Path):
         global_file = tmp_path / "mira.yaml"
         global_file.write_text(

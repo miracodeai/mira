@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -185,3 +186,49 @@ def test_postgres_search_continues_after_connection_failure(postgres_activity, m
     assert result.events[0].repo != first_repo
     assert calls == 2
     assert all(conn.closed for conn in connections)
+
+
+def test_postgres_webhook_skips(postgres_activity, monkeypatch):
+    from dataclasses import replace
+
+    from mira.dashboard import db
+
+    url, _ = postgres_activity
+    monkeypatch.setattr(db, "WEBHOOK_SKIP_LIMIT", 2)
+    pg = AppDatabase(url, admin_password="synthetic")
+    try:
+        assert pg._backend == "postgres"
+        skip = db.WebhookSkip(1.25, "github", "org/app", 3, "pull_request", "label", "Paused")
+        pg.record_webhook_skip(skip, "delivery")
+        pg.record_webhook_skip(skip, "delivery")
+        assert pg.list_webhook_skips() == [skip]
+        push = replace(skip, created_at=2.5, event="push", pr_number=None)
+        pg.record_webhook_skip(push)
+        pg.record_webhook_skip(push)
+        pg.record_webhook_skip(replace(skip, created_at=1.5))
+        assert pg.list_webhook_skips() == [push, push]
+        assert pg._rows("SELECT count(*) FROM webhook_skips") == [(2,)]
+        pg.register_repo("org", "app", installation_id=37)
+        pg.record_webhook_skip(
+            replace(skip, repository="org/early", created_at=3), installation_id=37
+        )
+        received_at = time.time()
+        assert pg.delete_repos_by_installation(37) == 1
+        worker = AppDatabase(url, admin_password="synthetic")
+        try:
+            worker.record_webhook_skip(skip)
+            worker.record_webhook_skip(
+                replace(skip, repository="org/early", created_at=time.time()),
+                installation_id=37,
+                received_at=received_at,
+            )
+            assert pg.list_webhook_skips() == []
+            worker.record_webhook_skip(skip, installation_id=38)
+            assert pg.list_webhook_skips() == [skip]
+            pg.delete_repo("org", "app")
+            worker.record_webhook_skip(skip, installation_id=38)
+            assert pg.list_webhook_skips() == []
+        finally:
+            worker.close()
+    finally:
+        pg.close()
