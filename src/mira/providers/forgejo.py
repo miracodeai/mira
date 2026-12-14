@@ -222,11 +222,12 @@ class ForgejoProvider(BaseProvider):
             f"{quote(head_sha, safe='')}.diff"
         )
         try:
-            resp = await self._request("GET", url, headers={"Accept": "text/plain"}, ok=(200, 404))
-            return resp.text if resp.status_code == 200 else ""
-        except ProviderError as exc:
-            logger.warning("Compare diff failed: %s", exc)
-            return ""
+            # Private repos can return 404 on the web route. Let the engine
+            # reuse the full PR diff instead of treating this as an empty push.
+            resp = await self._request("GET", url, headers={"Accept": "text/plain"}, ok=(200,))
+            return resp.text
+        except ProviderError:
+            raise
         except Exception as e:
             raise ProviderError(f"Failed to fetch compare diff: {e}") from e
 
