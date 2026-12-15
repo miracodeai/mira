@@ -121,19 +121,20 @@ class OIDCProvider:
 
     def metadata(self) -> dict[str, Any]:
         stale = time.monotonic() - self._metadata_fetched_at > METADATA_TTL_SECONDS
-        if self._metadata is None or stale:
-            resp = self._http.get(f"{self.settings.issuer}/.well-known/openid-configuration")
-            resp.raise_for_status()
-            metadata = resp.json()
-            if str(metadata.get("issuer", "")).rstrip("/") != self.settings.issuer:
-                raise SignInError(
-                    "sso_failed",
-                    f"discovery issuer {metadata.get('issuer')!r} is not {self.settings.issuer!r}",
-                )
-            self._metadata = metadata
-            self._metadata_fetched_at = time.monotonic()
-            self._jwks = None
-        return self._metadata
+        if self._metadata is not None and not stale:
+            return self._metadata
+        resp = self._http.get(f"{self.settings.issuer}/.well-known/openid-configuration")
+        resp.raise_for_status()
+        metadata: dict[str, Any] = resp.json()
+        if str(metadata.get("issuer", "")).rstrip("/") != self.settings.issuer:
+            raise SignInError(
+                "sso_failed",
+                f"discovery issuer {metadata.get('issuer')!r} is not {self.settings.issuer!r}",
+            )
+        self._metadata = metadata
+        self._metadata_fetched_at = time.monotonic()
+        self._jwks = None
+        return metadata
 
     def authorization_url(self, state: str, nonce: str, code_challenge: str) -> str:
         endpoint = self.metadata()["authorization_endpoint"]
