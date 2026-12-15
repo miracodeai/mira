@@ -175,7 +175,14 @@ def create_app(
             )
         event = request.headers.get("X-GitHub-Event", "")
         payload: dict[str, Any] = await request.json()
-        status = await dispatch_github_event(event, payload, app_auth, bot_name, background_tasks)
+        status = await dispatch_github_event(
+            event,
+            payload,
+            app_auth,
+            bot_name,
+            background_tasks,
+            delivery_id=request.headers.get("X-GitHub-Delivery", ""),
+        )
         return _json_status(status)
 
     if gitlab_auth is not None and gitlab_webhook_secret is not None:
@@ -193,7 +200,14 @@ def create_app(
             event = request.headers.get("X-Gitlab-Event", "")
             payload = await request.json()
             status = await dispatch_gitlab_event(
-                event, payload, gitlab_auth, bot_name, background_tasks
+                event,
+                payload,
+                gitlab_auth,
+                bot_name,
+                background_tasks,
+                # Recursive events can share X-Gitlab-Event-UUID.
+                delivery_id=request.headers.get("webhook-id")
+                or request.headers.get("Idempotency-Key", ""),
             )
             return _json_status(status)
 
@@ -216,7 +230,12 @@ def create_app(
             event = request.headers.get("X-Forgejo-Event", "")
             payload = await request.json()
             status = await dispatch_forgejo_event(
-                event, payload, forgejo_auth, bot_name, background_tasks
+                event,
+                payload,
+                forgejo_auth,
+                bot_name,
+                background_tasks,
+                delivery_id=request.headers.get("X-Forgejo-Delivery", ""),
             )
             return _json_status(status)
 
@@ -241,7 +260,12 @@ def create_app(
             event = request.headers.get("X-Event-Key", "")
             payload = await request.json()
             status = await dispatch_bitbucket_event(
-                event, payload, bitbucket_auth, bot_name, background_tasks
+                event,
+                payload,
+                bitbucket_auth,
+                bot_name,
+                background_tasks,
+                delivery_id=request.headers.get("X-Request-UUID", ""),
             )
             return _json_status(status)
 
