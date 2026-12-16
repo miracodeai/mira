@@ -2092,20 +2092,20 @@ def rename_repo_index(owner: str, old: str, new: str, platform: str = "github") 
         from mira.index.pg_store import rename_repo_pg
 
         rename_repo_pg(db_url, key_owner, old, new)
-    else:
-        src = os.path.join(index_dir, key_owner, f"{old}.db")
-        dst = os.path.join(index_dir, key_owner, f"{new}.db")
-        if os.path.exists(src):
-            if os.path.exists(dst):
-                if _store_has_files(dst):
-                    raise FileExistsError(f"Index store already exists for {owner}/{new}")
-                # An empty store, e.g. one created and then interrupted, is replaced.
-                for suffix in ("", "-wal", "-shm"):
-                    if os.path.exists(dst + suffix):
-                        os.remove(dst + suffix)
+        return
+    src = os.path.join(index_dir, key_owner, f"{old}.db")
+    dst = os.path.join(index_dir, key_owner, f"{new}.db")
+    if os.path.exists(src):
+        if os.path.exists(dst):
+            if _store_has_files(dst):
+                raise FileExistsError(f"Index store already exists for {owner}/{new}")
+            # An empty store, e.g. one created and then interrupted, is replaced.
             for suffix in ("", "-wal", "-shm"):
-                if os.path.exists(src + suffix):
-                    os.replace(src + suffix, dst + suffix)
+                if os.path.exists(dst + suffix):
+                    os.remove(dst + suffix)
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(src + suffix):
+                os.replace(src + suffix, dst + suffix)
 
     rel_path = os.path.join(index_dir, "_relationships.db")
     if os.path.exists(rel_path):

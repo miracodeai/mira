@@ -1,13 +1,17 @@
 """Tests for cross-repo relationship detection.
 
-22 tests across 4 test classes covering external ref storage,
-relationship resolution, repo grouping, and template integration.
+Covers external refs, relationship resolution, manual edges, repo grouping,
+and template integration.
 """
 
 from __future__ import annotations
 
+from contextlib import ExitStack, closing
 from pathlib import Path
 
+import pytest
+
+from mira.dashboard.db import AppDatabase
 from mira.index.relationships import RelationshipStore
 from mira.index.store import ExternalRef, FileSummary, IndexStore, SymbolInfo
 
@@ -606,3 +610,60 @@ class TestSummarizeTemplateExternalRefs:
         }
         summary = _build_file_summary("test.py", "pass", data)
         assert summary.external_refs == []
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_manual_relationships(
+    backend: str, request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with ExitStack() as stack:
+        if backend == "postgres":
+            from mira.dashboard import api
+
+            url = request.getfixturevalue("postgres_url")
+            db = stack.enter_context(closing(AppDatabase(url=url, admin_password="test")))
+            monkeypatch.setattr(api, "_app_db", db)
+            monkeypatch.setenv("DATABASE_URL", url)
+        store = stack.enter_context(closing(RelationshipStore()))
+        confirmed = store.set_override("org/api", "org/lib", "confirmed")
+        assert store.list_overrides() == [confirmed]
+        denied = store.set_override("org/api", "org/lib", "denied")
+        edge = store.add_custom_edge("org/web", "org/api", "shared schema")
+
+    with ExitStack() as stack:
+        if backend == "postgres":
+            monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path / "other"))
+            reopened = stack.enter_context(closing(AppDatabase(url=url, admin_password="test")))
+            monkeypatch.setattr(api, "_app_db", reopened)
+        store = stack.enter_context(closing(RelationshipStore()))
+        assert store.list_overrides() == [denied]
+        assert store.list_custom_edges() == [edge]
+        store.delete_custom_edge(edge.id)
+        store.delete_override("org/api", "org/lib")
+        assert store.list_custom_edges() == []
+        assert store.list_overrides() == []
+    assert (tmp_path / "_relationships.db").exists() == (backend == "sqlite")
+    assert not (tmp_path / "other" / "_relationships.db").exists()
+
+
+def test_postgres_rename_preserves_manual_relationships(postgres_url: str, tmp_path: Path) -> None:
+    with (
+        closing(AppDatabase(url=postgres_url, admin_password="test")) as db,
+        closing(RelationshipStore(str(tmp_path), app_db=db)) as store,
+    ):
+        db.register_repo("org", "old")
+        store.set_override("org/old", "org/lib", "confirmed")
+        existing = store.set_override("org/new", "org/lib", "denied")
+        store.set_override("org/web", "org/old", "confirmed")
+        edge = store.add_custom_edge("org/old", "org/api", "shared schema")
+        db.rename_repo("org", "old", "new")
+        overrides = store.list_overrides()
+        assert existing in overrides
+        assert {(o.source_repo, o.target_repo) for o in overrides} == {
+            ("org/new", "org/lib"),
+            ("org/web", "org/new"),
+        }
+        [moved] = store.list_custom_edges()
+        assert (moved.id, moved.source_repo, moved.target_repo) == (edge.id, "org/new", "org/api")
