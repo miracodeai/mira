@@ -256,6 +256,42 @@ class OverlapConfig(BaseModel):
     title_similarity_threshold: float = Field(default=0.4, ge=0.0, le=1.0)
 
 
+class VerdictConfig(BaseModel):
+    """Whether Mira submits a real review event, not just comments.
+
+    Adapted from freecorps/mira (Apache-2.0). Default ``off``; opt in via
+    ``review.verdict.mode`` in mira.yaml.
+
+      "off"             — comment only
+      "approve"         — approve clean PRs; stay silent when findings exceed
+                          the ceiling
+      "request_changes" — also submit REQUEST_CHANGES on findings above it
+    """
+
+    mode: str = "off"
+    approve_max_severity: str = "suggestion"
+    approve_min_confidence: int = Field(default=4, ge=0, le=5)
+    require_all_files_reviewed: bool = True
+
+    @field_validator("mode")
+    @classmethod
+    def _valid_mode(cls, v: str) -> str:
+        allowed = {"off", "approve", "request_changes"}
+        if v not in allowed:
+            raise ValueError(f"review.verdict.mode must be one of {sorted(allowed)}, got {v!r}")
+        return v
+
+    @field_validator("approve_max_severity")
+    @classmethod
+    def _valid_severity(cls, v: str) -> str:
+        allowed = {"blocker", "warning", "suggestion", "nitpick"}
+        if v not in allowed:
+            raise ValueError(
+                f"review.verdict.approve_max_severity must be one of {sorted(allowed)}, got {v!r}"
+            )
+        return v
+
+
 class ReviewConfig(BaseModel):
     context_lines: int = Field(default=3, ge=0)
     # Total diff size cap. Above this, the diff is *not* truncated arbitrarily —
@@ -394,6 +430,9 @@ class ReviewConfig(BaseModel):
     # Free-form operator instructions (e.g. output language) added to every user-facing prompt.
     custom_instructions: str = Field(default="", max_length=MAX_CUSTOM_INSTRUCTIONS_CHARS)
 
+    # Optional approve / request_changes review events (see core/verdict.py).
+    verdict: VerdictConfig = Field(default_factory=VerdictConfig)
+
     @field_validator("custom_instructions", mode="before")
     @classmethod
     def _strip_custom_instructions(cls, value: Any) -> Any:
@@ -485,11 +524,14 @@ def _strip_deployment_only_settings(overlay: dict[str, Any]) -> dict[str, Any]:
     # Command authorization is deployment-controlled: a repository must not
     # be able to widen its own command allowlist.
     cleaned.pop("commands", None)
-    # Free-form text injected into system prompts must come from a trusted source.
+    # Free-form text injected into system prompts and approval policy must come
+    # from a trusted source: a repository must not be able to inject prompt
+    # instructions, lower its own approval thresholds, or turn approvals on.
     review = cleaned.get("review")
     if isinstance(review, dict):
         cleaned_review = dict(review)
         cleaned_review.pop("custom_instructions", None)
+        cleaned_review.pop("verdict", None)
         cleaned["review"] = cleaned_review
     return cleaned
 
