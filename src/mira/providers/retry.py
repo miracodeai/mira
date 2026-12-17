@@ -30,6 +30,7 @@ from tenacity import (
     retry_if_exception_type,
     retry_if_result,
 )
+from tenacity.retry import retry_base
 from tenacity.stop import stop_base
 from tenacity.wait import wait_base, wait_random_exponential
 
@@ -203,7 +204,7 @@ class RetryAfterWait(wait_base):
             return float(cached[1])
         delay = self.compute(retry_state)
         with contextlib.suppress(AttributeError):
-            retry_state.proposed_sleep = (retry_state.attempt_number, delay)
+            setattr(retry_state, "proposed_sleep", (retry_state.attempt_number, delay))  # noqa: B010
         return delay
 
 
@@ -265,6 +266,7 @@ def retry_rate_limited(
 
     def decorator(fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
         wait = RetryAfterWait(fallback=fallback, now=now)
+        retry_predicate: retry_base
         if transport_errors:
             retry_predicate = retry_any(
                 retry_if_result(_is_rate_limited_read),
