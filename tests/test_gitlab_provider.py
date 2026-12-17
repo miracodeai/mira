@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -38,10 +39,13 @@ class _FakeClient:
         return False
 
     async def request(self, method, url, **kw):
-        return self._handler(method, url, **kw)
+        resp = self._handler(method, url, **kw)
+        if getattr(resp, "request", None) is None:
+            resp.request = SimpleNamespace(method=method.upper())
+        return resp
 
     async def get(self, url, **kw):
-        return self._handler("GET", url, **kw)
+        return await self.request("GET", url, **kw)
 
 
 def _patch(handler):
@@ -475,6 +479,140 @@ class TestGetRepoPermission:
                 "group", "proj", "alice", user_id=42
             )
         assert permission == "none"
+
+
+class TestRateLimitRetry:
+    @pytest.mark.asyncio
+    async def test_request_retries_429_then_succeeds(self):
+        calls = []
+
+        def handler(method, url, **kw):
+            calls.append((method, url, kw.get("params"), kw.get("headers")))
+            if len(calls) == 1:
+                return _FakeResp(status=429, text="slow down", headers={"Retry-After": "0"})
+            return _FakeResp(json_data={"ok": True})
+
+        with _patch(handler):
+            resp = await GitLabProvider("tok")._request(
+                "GET", "https://gitlab.example/api/v4/thing", params={"a": "b"}
+            )
+
+        assert resp.status_code == 200
+        assert len(calls) == 2
+        assert calls[0][2] == {"a": "b"}
+        assert calls[0][3] == {"PRIVATE-TOKEN": "tok"}
+
+    @pytest.mark.asyncio
+    async def test_request_exhaustion_is_provider_error(self):
+        calls = []
+
+        def handler(method, url, **kw):
+            calls.append((method, url))
+            return _FakeResp(status=429, text="limited", headers={"Retry-After": "0"})
+
+        with (
+            _patch(handler),
+            pytest.raises(ProviderError),
+        ):
+            await GitLabProvider("tok")._request("GET", "https://gitlab.example/api/v4/thing")
+
+        assert len(calls) == 3
+
+    @pytest.mark.asyncio
+    async def test_get_file_content_exhaustion_preserves_fallback(self):
+        calls = []
+
+        def handler(method, url, **kw):
+            calls.append(url)
+            return _FakeResp(status=429, text="limited", headers={"Retry-After": "0"})
+
+        with _patch(handler):
+            body = await GitLabProvider("tok").get_file_content(_PR, "a.py", "feat")
+
+        assert body == ""
+        assert len(calls) == 3
+
+    @pytest.mark.asyncio
+    async def test_paginate_retries_only_current_page(self):
+        calls = []
+        page2 = "https://gitlab.example/api/v4/projects/x/notes?page=2&per_page=100"
+
+        def handler(method, url, **kw):
+            calls.append(url)
+            if len(calls) == 1:
+                return _FakeResp(
+                    json_data=[{"id": 1}],
+                    headers={"link": f'<{page2}>; rel="next"'},
+                )
+            if len(calls) == 2:
+                return _FakeResp(status=429, text="limited", headers={"Retry-After": "0"})
+            return _FakeResp(json_data=[{"id": 2}])
+
+        with _patch(handler):
+            items = await GitLabProvider("tok")._paginate(
+                "https://gitlab.example/api/v4/projects/x/notes"
+            )
+
+        assert [item["id"] for item in items] == [1, 2]
+        assert len(calls) == 3
+        assert calls[1] == calls[2]
+
+    @pytest.mark.asyncio
+    async def test_file_history_retries_then_returns_entries(self):
+        calls = []
+
+        def handler(method, url, **kw):
+            calls.append(url)
+            if len(calls) == 1:
+                return _FakeResp(status=429, text="limited", headers={"Retry-After": "0"})
+            return _FakeResp(
+                json_data=[
+                    {
+                        "short_id": "abc1234",
+                        "message": "fix thing",
+                        "author_name": "Alice",
+                        "authored_date": "2026-01-01",
+                    }
+                ]
+            )
+
+        with _patch(handler):
+            hist = await GitLabProvider("tok").get_file_history(_PR, ["a.py"], max_per_file=5)
+
+        assert hist["a.py"][0].sha == "abc1234"
+        assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_write_429_not_replayed(self):
+        calls = []
+
+        def handler(method, url, **kw):
+            calls.append((method, url))
+            return _FakeResp(status=429, text="limited", headers={"Retry-After": "0"})
+
+        with (
+            _patch(handler),
+            pytest.raises(ProviderError),
+        ):
+            await GitLabProvider("tok")._request("POST", "https://gitlab.example/api/v4/notes")
+
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_expected_404_not_retried(self):
+        calls = []
+
+        def handler(method, url, **kw):
+            calls.append(url)
+            return _FakeResp(status=404, text="not found")
+
+        with _patch(handler):
+            resp = await GitLabProvider("tok")._request(
+                "GET", "https://gitlab.example/api/v4/missing", ok=(200, 404)
+            )
+
+        assert resp.status_code == 404
+        assert len(calls) == 1
 
 
 class TestRegistry:

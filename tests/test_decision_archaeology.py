@@ -66,7 +66,7 @@ class TestGetFileHistory:
             response = AsyncMock()
             response.status_code = 200
             response.json = lambda: commits_payload
-            instance.get.return_value = response
+            instance.request.return_value = response
 
             history = await provider.get_file_history(
                 pr_info,
@@ -140,10 +140,10 @@ class TestGetFileHistory:
             instance = AsyncMock()
             mock_client_cls.return_value.__aenter__.return_value = instance
 
-            async def _get(url, headers=None, params=None):
+            async def _request(method, url, headers=None, params=None):
                 return _make_response(params.get("path", ""))
 
-            instance.get.side_effect = _get
+            instance.request.side_effect = _request
 
             result = await provider.get_file_history(
                 pr_info,

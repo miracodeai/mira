@@ -191,7 +191,7 @@ class TestGitHubRetry:
         call_count = 0
         pr_info = _make_pr_info()
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             nonlocal call_count
             call_count += 1
             if call_count < 2:
@@ -202,7 +202,7 @@ class TestGitHubRetry:
                 request=httpx.Request("GET", url),
             )
 
-        with patch.object(httpx.AsyncClient, "get", _mock_get):
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
             result = await provider.get_pr_diff(pr_info)
 
         assert result == "diff content"
@@ -217,13 +217,13 @@ class TestGitHubRetry:
 
         call_count = 0
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             nonlocal call_count
             call_count += 1
             raise httpx.ConnectError("always fails")
 
         with (
-            patch.object(httpx.AsyncClient, "get", _mock_get),
+            patch.object(httpx.AsyncClient, "request", _mock_request),
             pytest.raises(ProviderError, match="Failed to fetch PR diff"),
         ):
             await provider.get_pr_diff(pr_info)
@@ -1261,7 +1261,7 @@ class TestGetFileContent:
         file_text = "def hello():\n    return 'world'\n"
         encoded = base64.b64encode(file_text.encode()).decode()
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             return httpx.Response(
                 200,
                 json={"content": encoded},
@@ -1269,7 +1269,7 @@ class TestGetFileContent:
             )
 
         pr_info = _make_pr_info()
-        with patch.object(httpx.AsyncClient, "get", _mock_get):
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
             result = await provider.get_file_content(pr_info, "src/hello.py", "feature")
 
         assert result == file_text
@@ -1491,7 +1491,7 @@ class TestGetPRDiff406Fallback:
 
         call_count = 0
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -1520,7 +1520,7 @@ class TestGetPRDiff406Fallback:
                 request=httpx.Request("GET", url),
             )
 
-        with patch.object(httpx.AsyncClient, "get", _mock_get):
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
             result = await provider.get_pr_diff(pr_info)
 
         # Synthesized diff contains the file with patch
@@ -1544,7 +1544,7 @@ class TestGetPRDiff406Fallback:
 
         call_count = 0
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -1580,7 +1580,7 @@ class TestGetPRDiff406Fallback:
                 request=httpx.Request("GET", url),
             )
 
-        with patch.object(httpx.AsyncClient, "get", _mock_get):
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
             result = await provider.get_pr_diff(pr_info)
 
         parsed = parse_diff(result)
@@ -1608,7 +1608,7 @@ class TestGetPRDiff406Fallback:
 
         call_count = 0
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -1631,7 +1631,7 @@ class TestGetPRDiff406Fallback:
                 request=httpx.Request("GET", url),
             )
 
-        with patch.object(httpx.AsyncClient, "get", _mock_get):
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
             result = await provider.get_pr_diff(pr_info)
 
         assert "rename from old.py" in result
@@ -1651,7 +1651,7 @@ class TestGetPRDiff406Fallback:
 
         call_count = 0
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -1689,7 +1689,7 @@ class TestGetPRDiff406Fallback:
                 request=httpx.Request("GET", url),
             )
 
-        with patch.object(httpx.AsyncClient, "get", _mock_get):
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
             result = await provider.get_pr_diff(pr_info)
 
         # All four statuses must parse without error
@@ -1767,11 +1767,11 @@ class TestTokenRefresh:
         provider = GitHubProvider(supplier)
         seen: list[str] = []
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             seen.append(kwargs["headers"]["Authorization"])
             return httpx.Response(200, text="diff", request=httpx.Request("GET", url))
 
-        with patch.object(httpx.AsyncClient, "get", _mock_get):
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
             await provider.get_pr_diff(_make_pr_info())
             await provider.get_pr_diff(_make_pr_info())
         assert seen == ["token tok-A", "token tok-B"]
@@ -1806,11 +1806,11 @@ class TestTokenRefresh:
         provider = GitHubProvider(partial(app_auth.get_installation_token, 999))
         seen: list[str] = []
 
-        async def _mock_get(self, url, **kwargs):
+        async def _mock_request(self, method, url, **kwargs):
             seen.append(kwargs["headers"]["Authorization"])
             return httpx.Response(200, text="diff", request=httpx.Request("GET", url))
 
-        monkeypatch.setattr(httpx.AsyncClient, "get", _mock_get)
+        monkeypatch.setattr(httpx.AsyncClient, "request", _mock_request)
 
         await provider.get_pr_diff(_make_pr_info())
         # Simulate wall time passing past the 1-minute TTL.
@@ -1934,3 +1934,261 @@ class TestPRDescription:
             pytest.raises(ProviderError, match="Failed to fetch PR description"),
         ):
             await provider.get_pr_description(_make_pr_info())
+
+
+class TestGitHubRateLimitRetry:
+    """The GET/HEAD-only retry policy applies to direct HTTPX REST reads."""
+
+    @pytest.mark.asyncio
+    async def test_diff_429_then_success(self):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        sends: list[str] = []
+
+        async def _mock_request(self, method, url, **kwargs):
+            sends.append(url)
+            if len(sends) == 1:
+                return httpx.Response(
+                    429,
+                    text="limited",
+                    headers={"Retry-After": "0"},
+                    request=httpx.Request(method, url),
+                )
+            return httpx.Response(200, text="diff body", request=httpx.Request(method, url))
+
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
+            result = await provider.get_pr_diff(_make_pr_info())
+
+        assert result == "diff body"
+        assert len(sends) == 2
+
+    @pytest.mark.asyncio
+    async def test_files_diff_retries_only_current_page(self):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        attempts: dict[int, int] = {}
+        sends: list[tuple[str, int, int]] = []
+
+        page1 = [
+            {
+                "filename": f"p1/file_{i}.py",
+                "status": "modified",
+                "patch": "@@ -1 +1 @@\n-old\n+new",
+            }
+            for i in range(100)
+        ]
+        page2 = [
+            {
+                "filename": "p2/added.py",
+                "status": "added",
+                "patch": "@@ -0,0 +1,1 @@\n+new",
+            }
+        ]
+
+        async def _mock_request(self, method, url, **kwargs):
+            request = httpx.Request(method, url)
+            if "/files" not in url:
+                sends.append(("diff", 0, 0))
+                return httpx.Response(406, text="", request=request)
+            page = kwargs.get("params", {}).get("page", 1)
+            attempt = attempts.get(page, 0) + 1
+            attempts[page] = attempt
+            sends.append(("files", page, attempt))
+            if attempt == 1:
+                return httpx.Response(
+                    429,
+                    text="limited",
+                    headers={"Retry-After": "0"},
+                    request=request,
+                )
+            return httpx.Response(200, json=page1 if page == 1 else page2, request=request)
+
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
+            result = await provider.get_pr_diff(_make_pr_info())
+
+        parsed = parse_diff(result)
+        paths = [f.path for f in parsed.files]
+        assert len(paths) == 101
+        assert len(set(paths)) == 101
+        assert paths[:100] == [f"p1/file_{i}.py" for i in range(100)]
+        assert paths[-1] == "p2/added.py"
+        # Page 1 is fetched twice (429 then success), then page 2 twice; the
+        # completed first page is never replayed or duplicated.
+        assert sends == [
+            ("diff", 0, 0),
+            ("files", 1, 1),
+            ("files", 1, 2),
+            ("files", 2, 1),
+            ("files", 2, 2),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["compare", "tree", "content", "history"])
+    async def test_github_rest_read_paths_retry(self, kind: str):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        pr_info = _make_pr_info()
+        sends: list[str] = []
+
+        encoded = base64.b64encode(b"print(1)\n").decode()
+        success_body = {
+            "compare": {"text": "diff body"},
+            "tree": {
+                "json": {
+                    "tree": [
+                        {"type": "blob", "path": "a.py"},
+                        {"type": "tree", "path": "pkg"},
+                    ]
+                }
+            },
+            "content": {"json": {"content": encoded}},
+            "history": {
+                "json": [
+                    {
+                        "sha": "abc12345",
+                        "commit": {"message": "fix", "author": {"name": "Alice", "date": "d"}},
+                    }
+                ]
+            },
+        }[kind]
+
+        async def _mock_request(self, method, url, **kwargs):
+            sends.append(url)
+            request = httpx.Request(method, url)
+            if len(sends) == 1:
+                return httpx.Response(
+                    429,
+                    text="limited",
+                    headers={"Retry-After": "0"},
+                    request=request,
+                )
+            return httpx.Response(200, request=request, **success_body)
+
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
+            if kind == "compare":
+                out = await provider.get_compare_diff(pr_info, "base", "head")
+                assert out == "diff body"
+            elif kind == "tree":
+                out = await provider.get_repo_tree(pr_info, "main")
+                assert out == ["a.py"]
+            elif kind == "content":
+                out = await provider.get_file_content(pr_info, "a.py", "main")
+                assert out == "print(1)\n"
+            else:
+                out = await provider.get_file_history(pr_info, ["commits"], max_per_file=5)
+                assert out["commits"][0].sha == "abc12345"
+
+        assert len(sends) == 2
+
+    @pytest.mark.asyncio
+    async def test_github_429_exhaustion_not_multiplied(self):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        sends: list[str] = []
+
+        async def _mock_request(self, method, url, **kwargs):
+            sends.append(url)
+            return httpx.Response(
+                429,
+                text="limited",
+                headers={"Retry-After": "0"},
+                request=httpx.Request(method, url),
+            )
+
+        with (
+            patch.object(httpx.AsyncClient, "request", _mock_request),
+            pytest.raises(ProviderError, match="Failed to fetch PR diff"),
+        ):
+            await provider.get_pr_diff(_make_pr_info())
+
+        # Three rate-limit attempts only; the outer transport retry must not
+        # replay them.
+        assert len(sends) == 3
+
+    @pytest.mark.asyncio
+    async def test_github_429_and_transport_share_one_budget(self):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        sends: list[str] = []
+
+        async def _mock_request(self, method, url, **kwargs):
+            sends.append(url)
+            request = httpx.Request(method, url)
+            # Repeating 429, 429, ConnectError would previously multiply to nine
+            # sends across the nested transport and rate-limit decorators.
+            if len(sends) % 3 == 0:
+                raise httpx.ConnectError("transient")
+            return httpx.Response(
+                429,
+                text="limited",
+                headers={"Retry-After": "0"},
+                request=request,
+            )
+
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
+            out = await provider.get_repo_tree(_make_pr_info(), "main")
+
+        assert out == []  # best-effort fallback after the shared three attempts
+        assert len(sends) == 3
+
+    @pytest.mark.asyncio
+    async def test_github_exhaustion_preserves_fallbacks(self):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        pr_info = _make_pr_info()
+        sends: list[str] = []
+
+        async def _mock_request(self, method, url, **kwargs):
+            sends.append(url)
+            return httpx.Response(
+                429,
+                text="limited",
+                headers={"Retry-After": "0"},
+                request=httpx.Request(method, url),
+            )
+
+        with patch.object(httpx.AsyncClient, "request", _mock_request):
+            assert await provider.get_repo_tree(pr_info, "main") == []
+            assert await provider.get_file_history(pr_info, ["commits"]) == {}
+            with pytest.raises(ProviderError, match="Failed to fetch file content"):
+                await provider.get_file_content(pr_info, "a.py", "main")
+
+        # Each path exhausts its own three attempts.
+        assert len(sends) == 9
+
+    @pytest.mark.asyncio
+    async def test_check_run_write_429_sent_once(self):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        posts: list[str] = []
+
+        async def _mock_post(self, url, **kwargs):
+            posts.append(url)
+            return httpx.Response(429, text="limited", request=httpx.Request("POST", url))
+
+        pr_info = replace(_make_pr_info(), head_sha="abc")
+        with (
+            patch.object(httpx.AsyncClient, "post", _mock_post),
+            pytest.raises(ProviderError, match="429"),
+        ):
+            await provider.start_check_run(pr_info)
+
+        assert len(posts) == 1
+
+    @pytest.mark.asyncio
+    async def test_graphql_429_not_newly_retried(self):
+        provider = GitHubProvider.__new__(GitHubProvider)
+        provider._token_supplier = _async_constant("test-token")
+        posts: list[str] = []
+
+        async def _mock_post(self, url, **kwargs):
+            posts.append(url)
+            return httpx.Response(429, text="limited", request=httpx.Request("POST", url))
+
+        with (
+            patch.object(httpx.AsyncClient, "post", _mock_post),
+            pytest.raises(httpx.HTTPStatusError),
+        ):
+            await provider._graphql_request("{ viewer { login } }", {})
+
+        assert len(posts) == 1
