@@ -153,6 +153,20 @@ Mira pins the diff, supporting source reads, and convention documents such as
 are excluded. The command uses CLI configuration without dashboard overrides
 or a Git hosting token. Use `--output json` for machine-readable findings.
 
+Set `review.typescript_call_verification: true` in your review configuration
+and point `MIRA_TYPESCRIPT_LIB` at a trusted installed `typescript.js`.
+The check uses Node and the pinned repository's root `tsconfig.json` compiler
+options. It checks a bounded set of tracked TypeScript sources, including
+scripts outside the project's `include` list. Nested project configurations
+and inherited configs are outside this first slice. Calls whose declarations
+cannot be resolved from the snapshot follow ordinary review.
+
+Set `review.go_call_verification: true` to check new argument-count errors
+in Go functions and methods, including calls in same-package tests. Mira
+uses an installed Go toolchain and committed sources from a single root
+module. It honors `GOOS` and `GOARCH` for build selection. External test
+packages and calls that require unavailable imports follow ordinary review.
+
 ### Codex CLI
 
 If you already use OpenAI Codex locally, Mira can run reviews through the

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -70,6 +72,178 @@ def _tool_call(name: str, arguments: dict) -> dict:
             }
         ],
     }
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["new-error", "compatible", "disabled", "pre-existing", "mixed", "all-languages"],
+)
+def test_local_typescript_call_verification(tmp_path, monkeypatch, scenario):
+    if not shutil.which("node") or not os.environ.get("MIRA_TYPESCRIPT_LIB"):
+        pytest.skip("Node and MIRA_TYPESCRIPT_LIB are required")
+    before = {
+        "tsconfig.json": '{"compilerOptions":{"strict":true}}',
+        "service.ts": "export function greet(name: string) {}\n",
+        "caller.ts": 'import { greet } from "./service";\ngreet("Ada");\n',
+    }
+    head = {
+        "service.ts": "export function greet(name: string, prefix: string) {}\n",
+    }
+    mixed = scenario in {"mixed", "all-languages"}
+    if mixed:
+        before.update(
+            {
+                "service.py": "def greet(name):\n    return name\n",
+                "caller.py": "from service import greet\n\ndef run():\n    return greet('Ada')\n",
+            }
+        )
+        head["service.py"] = "def greet(name, prefix):\n    return name\n"
+    if scenario == "all-languages":
+        if not shutil.which("go"):
+            pytest.skip("Go is required")
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+        before.update(
+            {
+                "go.mod": "module example.invalid/review\n",
+                "service.go": "package review\nfunc greet(name string) {}\n",
+                "caller_test.go": 'package review\nfunc run() { greet("Ada") }\n',
+            }
+        )
+        head["service.go"] = "package review\nfunc greet(name, prefix string) {}\n"
+    if scenario == "pre-existing":
+        before["service.ts"] = head["service.ts"]
+        head["service.ts"] = (
+            "export function greet(name: string, prefix: string, suffix: string) {}\n"
+        )
+    if scenario == "compatible":
+        head["caller.ts"] = 'import { greet } from "./service";\ngreet("Ada", "Hi");\n'
+    _git(tmp_path, "init", "--initial-branch=main", "--template=")
+    for path, text in before.items():
+        (tmp_path / path).write_text(text)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "Add original caller")
+    _git(tmp_path, "switch", "-c", "change")
+    for path, text in head.items():
+        (tmp_path / path).write_text(text)
+    _git(tmp_path, "commit", "-am", "Change signature")
+    monkeypatch.chdir(tmp_path)
+    # The compiler must read HEAD rather than this working-tree repair.
+    (tmp_path / "service.ts").write_text(before["service.ts"])
+    config = tmp_path / "review.yaml"
+    config.write_text(
+        f"review:\n  typescript_call_verification: {str(scenario != 'disabled').lower()}\n"
+        f"  python_call_verification: {str(mixed).lower()}\n"
+        f"  go_call_verification: {str(scenario == 'all-languages').lower()}\n"
+        "  agentic_tools: false\n  security_pass: false\n  include_summary: false\n"
+    )
+    model = MagicMock()
+    model.count_tokens.return_value = 100
+    model.review = AsyncMock(return_value='{"comments":[]}')
+    model.usage = {}
+    monkeypatch.setattr("mira.cli.create_llm", lambda _: model)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "review",
+            "--base",
+            "main",
+            "--config",
+            str(config),
+            "--no-walkthrough",
+            "--output",
+            "json",
+        ],
+    )
+
+    assert result.exit_code == int(mixed), result.output
+    comments = json.loads(result.output)["comments"]
+    expected = {
+        "new-error": ["service.ts"],
+        "mixed": ["service.py", "service.ts"],
+        "all-languages": ["service.py", "service.ts", "service.go"],
+    }
+    assert [comment["path"] for comment in comments] == expected.get(scenario, [])
+    if scenario in expected:
+        assert any("`caller.ts:2`" in comment["body"] for comment in comments)
+    assert model.review.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["new-error", "compatible", "disabled", "pre-existing"],
+)
+@pytest.mark.parametrize("method", [False, True], ids=["function", "test-method"])
+def test_local_go_call_verification(tmp_path, monkeypatch, scenario, method):
+    if not shutil.which("go"):
+        pytest.skip("Go is required")
+    receiver = "(*App) " if method else ""
+    callee = "app.greet" if method else "greet"
+    caller_path = "caller_test.go" if method else "caller.go"
+    setup = "app := &App{}; " if method else ""
+    declaration = "package review\ntype App struct{}\n" if method else "package review\n"
+    before = {
+        "go.mod": "module example.invalid/review\n",
+        "service.go": f"{declaration}func {receiver}greet(name string) {{}}\n",
+        caller_path: f'package review\nfunc run() {{ {setup}{callee}("Ada") }}\n',
+    }
+    if method:
+        before["external_test.go"] = "package review_test\nfunc run() {}\n"
+    head = {"service.go": f"{declaration}func {receiver}greet(name, prefix string) {{}}\n"}
+    if scenario == "pre-existing":
+        before["service.go"] = head["service.go"]
+        head["service.go"] = (
+            f"{declaration}func {receiver}greet(name, prefix, suffix string) {{}}\n"
+        )
+    if scenario == "compatible":
+        head[caller_path] = f'package review\nfunc run() {{ {setup}{callee}("Ada", "Hi") }}\n'
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv("GOOS", raising=False)
+    monkeypatch.delenv("GOARCH", raising=False)
+    _git(tmp_path, "init", "--initial-branch=main", "--template=")
+    for path, text in before.items():
+        (tmp_path / path).write_text(text)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "Add original caller")
+    _git(tmp_path, "switch", "-c", "change")
+    for path, text in head.items():
+        (tmp_path / path).write_text(text)
+    _git(tmp_path, "commit", "-am", "Change signature")
+    monkeypatch.chdir(tmp_path)
+    # The compiler must read HEAD rather than this working-tree repair.
+    (tmp_path / "service.go").write_text(before["service.go"])
+    config = tmp_path / "review.yaml"
+    config.write_text(
+        f"review:\n  go_call_verification: {str(scenario != 'disabled').lower()}\n"
+        "  agentic_tools: false\n  security_pass: false\n  include_summary: false\n"
+    )
+    model = MagicMock()
+    model.count_tokens.return_value = 100
+    model.review = AsyncMock(return_value='{"comments":[]}')
+    model.usage = {}
+    monkeypatch.setattr("mira.cli.create_llm", lambda _: model)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "review",
+            "--base",
+            "main",
+            "--config",
+            str(config),
+            "--no-walkthrough",
+            "--output",
+            "json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    comments = json.loads(result.output)["comments"]
+    assert len(comments) == int(scenario == "new-error")
+    if comments:
+        assert comments[0]["path"] == "service.go"
+        assert f"`{caller_path}:2`" in comments[0]["body"]
+    assert model.review.await_count == 1
 
 
 def test_local_review_reads_unchanged_caller(checkout: Path, monkeypatch: pytest.MonkeyPatch):
