@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS symbol_refs (
     PRIMARY KEY (source_path, source_symbol, target_path, target_symbol),
     FOREIGN KEY (source_path) REFERENCES files(path) ON DELETE CASCADE
 );
+
+-- Caller lookups (blast radius, dependency ranking) filter by target; the
+-- primary key starts with the source and cannot serve them.
+CREATE INDEX IF NOT EXISTS idx_symbol_refs_target ON symbol_refs(target_path, target_symbol);
 
 CREATE TABLE IF NOT EXISTS directories (
     path TEXT PRIMARY KEY,
@@ -386,6 +390,49 @@ class BlastRadiusEntry:
     summary: str
     affected_symbols: list[str]
     depth: int
+
+
+@dataclass
+class DependencyRanking:
+    """A file ranked by how many symbols in *other* files reference it."""
+
+    path: str
+    summary: str
+    referenced_symbols: list[str]
+    dependent_count: int
+
+
+# Selects every cross-file reference to a symbol the target file defines,
+# with the target's summary. Both stores share it; the Postgres store adds
+# the owner/repo scoping.
+_DEPENDENCY_REF_COLUMNS = (
+    "r.target_path, f.summary, r.target_symbol, r.source_path, r.source_symbol"
+)
+
+
+def _rank_dependency_rows(
+    rows: Iterable[tuple[str, str, str, str, str]],
+) -> list[DependencyRanking]:
+    """Fold ``(target_path, summary, target_symbol, source_path, source_symbol)``
+    rows into per-file rankings: most distinct callers first, ties by path."""
+    summaries: dict[str, str] = {}
+    callers: dict[str, set[tuple[str, str]]] = {}
+    symbols: dict[str, set[str]] = {}
+    for target_path, summary, target_symbol, source_path, source_symbol in rows:
+        summaries[target_path] = summary
+        callers.setdefault(target_path, set()).add((source_path, source_symbol))
+        symbols.setdefault(target_path, set()).add(target_symbol)
+    ranked = [
+        DependencyRanking(
+            path=path,
+            summary=summaries[path],
+            referenced_symbols=sorted(symbols[path]),
+            dependent_count=len(callers[path]),
+        )
+        for path in sorted(callers)
+    ]
+    ranked.sort(key=lambda r: -r.dependent_count)
+    return ranked
 
 
 def _manifest_packages_for_write(
@@ -775,6 +822,16 @@ class IndexStore(_StoreSharedMixin):
             (path, symbol),
         ).fetchall()
         return [(r[0], r[1]) for r in rows]
+
+    def get_dependency_rankings(self) -> list[DependencyRanking]:
+        """Rank indexed files by distinct callers from other files, in one query."""
+        rows = self._conn.execute(
+            f"SELECT {_DEPENDENCY_REF_COLUMNS} FROM symbol_refs r "
+            "JOIN files f ON f.path = r.target_path "
+            "JOIN symbols s ON s.file_path = r.target_path AND s.name = r.target_symbol "
+            "WHERE r.source_path <> r.target_path"
+        ).fetchall()
+        return _rank_dependency_rows(rows)
 
     def get_reverse_deps(self, path: str, max_depth: int = 3) -> list[str]:
         """All files that (transitively) depend on this file, up to max_depth."""

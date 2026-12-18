@@ -18,7 +18,9 @@ from uuid import uuid4
 from mira.index._package_search import PackageGroups
 from mira.index._store_shared import _StoreSharedMixin
 from mira.index.store import (
+    _DEPENDENCY_REF_COLUMNS,
     BlastRadiusEntry,
+    DependencyRanking,
     DirectorySummary,
     ExternalRef,
     FeedbackEventRow,
@@ -34,6 +36,7 @@ from mira.index.store import (
     ReviewEvent,
     SymbolInfo,
     _manifest_packages_for_write,
+    _rank_dependency_rows,
 )
 from mira.models import PRFingerprint
 
@@ -90,6 +93,11 @@ CREATE TABLE IF NOT EXISTS symbol_refs (
     target_symbol TEXT NOT NULL,
     PRIMARY KEY (owner, repo, source_path, source_symbol, target_path, target_symbol)
 );
+
+-- Caller lookups (blast radius, dependency ranking) filter by target; the
+-- primary key's source columns stop it serving them past (owner, repo).
+CREATE INDEX IF NOT EXISTS idx_pg_symbol_refs_target
+    ON symbol_refs(owner, repo, target_path, target_symbol);
 
 CREATE TABLE IF NOT EXISTS directories (
     owner TEXT NOT NULL,
@@ -263,6 +271,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_vuln_severity
 """
 
 # Module-level shared connection — initialized lazily
+# Paths per query in ``get_summaries``; bounds each result set and array.
+_SUMMARY_BATCH_SIZE = 1000
+
 _pg_conn = None
 _schema_initialized = False
 _lock = threading.Lock()
@@ -797,6 +808,60 @@ class PgIndexStore(_StoreSharedMixin):
         fs.external_refs = self._load_external_refs(path)
         return fs
 
+    def get_summaries(self, paths: list[str]) -> dict[str, FileSummary]:
+        """Load many summaries with one query per table per batch of paths.
+
+        The shared fallback calls ``get_summary`` per path (five queries each),
+        which for a whole large repo means ~150k round trips on the shared
+        connection.
+        """
+        result: dict[str, FileSummary] = {}
+        unique = list(dict.fromkeys(paths))
+        for start in range(0, len(unique), _SUMMARY_BATCH_SIZE):
+            result.update(self._load_summary_batch(unique[start : start + _SUMMARY_BATCH_SIZE]))
+        return {p: result[p] for p in paths if p in result}
+
+    def _load_summary_batch(self, paths: list[str]) -> dict[str, FileSummary]:
+        def rows(columns: str, table: str, path_column: str) -> list[tuple]:
+            # One array parameter, not an IN list: once psycopg prepares the
+            # statement, Postgres' generic plan for a 1000-parameter IN list
+            # filters every row of the repo instead of probing the primary
+            # key (seconds per batch on a 100k-row repo).
+            return self._fetchall(
+                f"SELECT {path_column}, {columns} FROM {table} "
+                f"WHERE owner=%s AND repo=%s AND {path_column} = ANY(%s)",
+                (self._owner, self._repo, paths),
+            )
+
+        found = {
+            r[0]: FileSummary(
+                path=r[0],
+                language=r[1],
+                summary=r[2],
+                content_hash=r[3],
+                loc=r[4] or 0,
+                updated_at=r[5],
+            )
+            for r in rows("language, summary, content_hash, loc, updated_at", "files", "path")
+        }
+        for r in rows("name, kind, signature, description", "symbols", "file_path"):
+            if r[0] in found:
+                found[r[0]].symbols.append(
+                    SymbolInfo(name=r[1], kind=r[2], signature=r[3], description=r[4])
+                )
+        for r in rows("target_path", "imports", "source_path"):
+            if r[0] in found:
+                found[r[0]].imports.append(r[1])
+        for r in rows("source_symbol, target_path, target_symbol", "symbol_refs", "source_path"):
+            if r[0] in found:
+                found[r[0]].symbol_refs.append((r[1], r[2], r[3]))
+        for r in rows("kind, target, description", "external_refs", "file_path"):
+            if r[0] in found:
+                found[r[0]].external_refs.append(
+                    ExternalRef(file_path=r[0], kind=r[1], target=r[2], description=r[3])
+                )
+        return found
+
     def get_dependents(self, path: str) -> list[str]:
         rows = self._fetchall(
             "SELECT source_path FROM imports WHERE owner=%s AND repo=%s AND target_path=%s",
@@ -941,6 +1006,18 @@ class PgIndexStore(_StoreSharedMixin):
             (self._owner, self._repo, path, symbol),
         )
         return [(r[0], r[1]) for r in rows]
+
+    def get_dependency_rankings(self) -> list[DependencyRanking]:
+        """Rank indexed files by distinct callers from other files, in one query."""
+        rows = self._fetchall(
+            f"SELECT {_DEPENDENCY_REF_COLUMNS} FROM symbol_refs r "
+            "JOIN files f ON f.owner = r.owner AND f.repo = r.repo AND f.path = r.target_path "
+            "JOIN symbols s ON s.owner = r.owner AND s.repo = r.repo "
+            "AND s.file_path = r.target_path AND s.name = r.target_symbol "
+            "WHERE r.owner = %s AND r.repo = %s AND r.source_path <> r.target_path",
+            (self._owner, self._repo),
+        )
+        return _rank_dependency_rows(rows)
 
     def get_reverse_deps(self, path: str, max_depth: int = 3) -> list[str]:
         visited: set[str] = set()

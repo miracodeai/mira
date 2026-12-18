@@ -13,6 +13,7 @@ from mira.index.store import (
     IndexStore,
     SymbolInfo,
 )
+from tests.dependency_ranking_cases import EXPECTED_RANKINGS, ranking_summaries
 
 
 @pytest.fixture
@@ -251,6 +252,23 @@ class TestIndexStoreBlastRadius:
             FileSummary(path="solo.py", language="python", summary="Isolated.", content_hash="h1")
         )
         assert store.get_blast_radius(["solo.py"]) == []
+
+    def test_dependency_rankings(self, store):
+        store.upsert_batch(ranking_summaries())
+
+        assert store.get_dependency_rankings() == EXPECTED_RANKINGS
+
+    def test_dependency_rankings_empty(self, store):
+        assert store.get_dependency_rankings() == []
+
+    def test_caller_lookup_uses_target_index(self, store):
+        plan = store._conn.execute(
+            "EXPLAIN QUERY PLAN SELECT source_path, source_symbol FROM symbol_refs "
+            "WHERE target_path = ? AND target_symbol = ?",
+            ("core.py", "run"),
+        ).fetchall()
+
+        assert "idx_symbol_refs_target" in " ".join(str(row) for row in plan)
 
 
 class TestIndexStoreDirectories:
