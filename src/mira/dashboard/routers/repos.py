@@ -230,21 +230,12 @@ def get_blast_radius_svg(owner: str, repo: str, request: Request) -> FastAPIResp
     file_scores: list[tuple[str, int]] = []
     try:
         with _open_store(owner, repo) as store:
-            all_paths = sorted(store.all_paths())
-            for path in all_paths:
-                summary_obj = store.get_summary(path)
-                if not summary_obj:
-                    continue
-                dep_count = 0
-                for sym in summary_obj.symbols:
-                    callers = store.get_call_graph(path, sym.name)
-                    dep_count += sum(1 for cp, _ in callers if cp != path)
-                if dep_count > 0:
-                    file_scores.append((path, dep_count))
+            file_scores = [(r.path, r.reference_count) for r in store.get_dependency_rankings()]
     except Exception:
         pass
-
-    file_scores.sort(key=lambda x: -x[1])
+    # The badge ranks by inbound reference rows; the store orders by distinct
+    # callers. Ties keep path order, as they always have.
+    file_scores.sort(key=lambda x: (-x[1], x[0]))
 
     # Top 3 most-depended-on = "core" files (center)
     core_files = [f for f, _ in file_scores[:3]]
@@ -310,40 +301,14 @@ def get_blast_radius(owner: str, repo: str, changed_paths: str = "") -> BlastRad
             ]
         else:
             # No changed paths — rank files by inbound dependencies
-            all_paths = sorted(store.all_paths())
-            rankings: list[tuple[str, str, list[str], int]] = []
-
-            for path in all_paths:
-                summary_obj = store.get_summary(path)
-                if not summary_obj:
-                    continue
-                called_by: set[tuple[str, str]] = set()
-                referenced_symbols: set[str] = set()
-                for sym in summary_obj.symbols:
-                    callers = store.get_call_graph(path, sym.name)
-                    for caller_path, caller_symbol in callers:
-                        if caller_path != path:
-                            called_by.add((caller_path, caller_symbol))
-                            referenced_symbols.add(sym.name)
-                if called_by:
-                    rankings.append(
-                        (
-                            path,
-                            summary_obj.summary,
-                            sorted(referenced_symbols),
-                            len(called_by),
-                        )
-                    )
-
-            rankings.sort(key=lambda x: -x[3])
             internal = [
                 BlastRadiusModel(
-                    path=path,
-                    summary=f"{summary} — {dependent_count} dependent{'s' if dependent_count != 1 else ''}",
-                    affected_symbols=syms,
+                    path=r.path,
+                    summary=f"{r.summary} — {r.dependent_count} dependent{'s' if r.dependent_count != 1 else ''}",
+                    affected_symbols=r.referenced_symbols,
                     depth=1,
                 )
-                for path, summary, syms, dependent_count in rankings
+                for r in store.get_dependency_rankings()
             ]
 
     # ── Cross-repo blast radius ──

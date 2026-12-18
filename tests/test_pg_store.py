@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +19,25 @@ from mira.dashboard.db import AppDatabase, User
 from mira.dashboard.routers import rules
 from mira.index import pg_store
 from mira.index.pg_store import _PG_SCHEMA, PgIndexStore
-from mira.index.store import IndexStore
+from mira.index.store import ExternalRef, IndexStore
 from mira.models import PRFingerprint
+from tests.dependency_ranking_cases import EXPECTED_RANKINGS, ranking_summaries
+
+
+def _sqlite_query(sql, params):
+    """Translate psycopg placeholders, expanding ``= ANY(%s)`` list params."""
+    pieces = sql.split("%s")
+    out, args = [pieces[0]], []
+    for param, piece in zip(params, pieces[1:], strict=True):
+        if isinstance(param, list):
+            assert out[-1].endswith("= ANY("), sql
+            out[-1] = out[-1][: -len("= ANY(")] + "IN (" + ", ".join("?" * len(param))
+            args.extend(param)
+        else:
+            out[-1] += "?"
+            args.append(param)
+        out.append(piece)
+    return "".join(out), args
 
 
 class _FakeCursor:
@@ -27,7 +45,7 @@ class _FakeCursor:
         self._cur = conn.cursor()
 
     def execute(self, sql, params=()):
-        self._cur.execute(sql.replace("%s", "?"), params)
+        self._cur.execute(*_sqlite_query(sql, params))
         return self
 
     def executemany(self, sql, seq_of_params):
@@ -268,3 +286,85 @@ def test_feedback_quality_by_author(store):
         "rejected": 0,
         "human_review": 0,
     }
+
+
+def test_dependency_rankings(store):
+    store.upsert_batch(ranking_summaries())
+    # Another repo's refs to the same paths must not leak into the ranking.
+    other = PgIndexStore("acme", "gadgets", "postgresql://fake")
+    other.upsert_batch(ranking_summaries())
+
+    assert store.get_dependency_rankings() == EXPECTED_RANKINGS
+
+
+def test_dependency_rankings_empty(store):
+    assert store.get_dependency_rankings() == []
+
+
+def test_symbol_refs_has_target_index(fake_conn):
+    # Caller lookups filter by target; the primary key leads with the source.
+    columns = [
+        row[2]
+        for row in fake_conn._conn.execute(
+            "PRAGMA index_info('idx_pg_symbol_refs_target')"
+        ).fetchall()
+    ]
+
+    assert columns == ["owner", "repo", "target_path", "target_symbol"]
+
+
+def test_get_summaries_matches_get_summary_in_constant_queries(store, fake_conn, monkeypatch):
+    summaries = ranking_summaries()
+    summaries[0].external_refs = [ExternalRef("core.py", "http", "https://api", "API")]
+    summaries[1].imports = ["core.py"]
+    store.upsert_batch(summaries)
+    paths = [s.path for s in summaries] + ["missing.py"]
+    expected = {p: store.get_summary(p) for p in paths if store.get_summary(p) is not None}
+
+    executed: list[str] = []
+    real_cursor = fake_conn.cursor
+
+    def counting_cursor():
+        cur = real_cursor()
+        real_execute = cur.execute
+
+        def execute(sql, params=()):
+            executed.append(sql)
+            return real_execute(sql, params)
+
+        cur.execute = execute
+        return cur
+
+    monkeypatch.setattr(fake_conn, "cursor", counting_cursor)
+    monkeypatch.setattr(pg_store, "_SUMMARY_BATCH_SIZE", 2)
+
+    assert store.get_summaries(paths) == expected
+    # One query per table per batch of paths, never one per file.
+    assert len(executed) == 5 * 3
+
+
+def test_get_summaries_empty(store):
+    assert store.get_summaries([]) == {}
+
+
+def test_rankings_and_summaries_on_real_postgres(postgres_url):
+    store = PgIndexStore("acme", "widgets", postgres_url)
+    store.upsert_batch(ranking_summaries())
+    PgIndexStore("acme", "gadgets", postgres_url).upsert_batch(ranking_summaries())
+    paths = [s.path for s in ranking_summaries()]
+
+    assert store.get_dependency_rankings() == EXPECTED_RANKINGS
+
+    def normalized(fs):
+        # Neither query orders child rows; Postgres may return them in any order.
+        return replace(
+            fs,
+            symbols=sorted(fs.symbols, key=repr),
+            imports=sorted(fs.imports),
+            symbol_refs=sorted(fs.symbol_refs),
+            external_refs=sorted(fs.external_refs, key=repr),
+        )
+
+    bulk = store.get_summaries(paths + ["missing.py"])
+    assert list(bulk) == paths
+    assert [normalized(bulk[p]) for p in paths] == [normalized(store.get_summary(p)) for p in paths]
