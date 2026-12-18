@@ -3,7 +3,8 @@
 Both stores must rank a repo's files by inbound symbol references exactly the
 way the dashboard used to compute it with one ``get_call_graph`` call per
 symbol: a file's dependents are the distinct ``(caller_path, caller_symbol)``
-pairs that reference one of the file's own symbols from another file.
+pairs that reference one of the file's own symbols from another file, and its
+reference count (the badge's metric) is the number of such reference rows.
 """
 
 from __future__ import annotations
@@ -68,8 +69,15 @@ EXPECTED_RANKINGS = [
         summary="Core.",
         referenced_symbols=["helper", "run"],
         dependent_count=3,
+        # a1->run, a1->helper, b1->run, b2->run: a1 counts once as a caller
+        # but twice as a reference.
+        reference_count=4,
     ),
     # Ties keep path order.
-    DependencyRanking(path="a.py", summary="A.", referenced_symbols=["a1"], dependent_count=1),
-    DependencyRanking(path="d.py", summary="D.", referenced_symbols=["d1"], dependent_count=1),
+    DependencyRanking(
+        path="a.py", summary="A.", referenced_symbols=["a1"], dependent_count=1, reference_count=1
+    ),
+    DependencyRanking(
+        path="d.py", summary="D.", referenced_symbols=["d1"], dependent_count=1, reference_count=1
+    ),
 ]

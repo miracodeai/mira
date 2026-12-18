@@ -399,7 +399,11 @@ class DependencyRanking:
     path: str
     summary: str
     referenced_symbols: list[str]
+    # Distinct (caller_path, caller_symbol) pairs: the repo page's metric.
     dependent_count: int
+    # Inbound reference rows (caller symbol x referenced symbol): the badge's
+    # metric, so one caller using several of the file's symbols weighs more.
+    reference_count: int
 
 
 # Selects every cross-file reference to a symbol the target file defines,
@@ -418,8 +422,12 @@ def _rank_dependency_rows(
     summaries: dict[str, str] = {}
     callers: dict[str, set[tuple[str, str]]] = {}
     symbols: dict[str, set[str]] = {}
+    references: dict[str, int] = {}
     for target_path, summary, target_symbol, source_path, source_symbol in rows:
         summaries[target_path] = summary
+        # Rows are unique: symbol_refs' key covers all four columns and the
+        # joins match at most one file and one symbol row.
+        references[target_path] = references.get(target_path, 0) + 1
         callers.setdefault(target_path, set()).add((source_path, source_symbol))
         symbols.setdefault(target_path, set()).add(target_symbol)
     ranked = [
@@ -428,6 +436,7 @@ def _rank_dependency_rows(
             summary=summaries[path],
             referenced_symbols=sorted(symbols[path]),
             dependent_count=len(callers[path]),
+            reference_count=references[path],
         )
         for path in sorted(callers)
     ]

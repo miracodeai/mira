@@ -36,7 +36,11 @@ class _Store:
     def get_dependency_rankings(self) -> list[DependencyRanking]:
         return [
             DependencyRanking(
-                path="src/core.py", summary="", referenced_symbols=["run"], dependent_count=1
+                path="src/core.py",
+                summary="",
+                referenced_symbols=["run"],
+                dependent_count=1,
+                reference_count=1,
             )
         ]
 

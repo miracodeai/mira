@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from mira.dashboard import api
+from mira.dashboard import api, blast_svg
 from mira.dashboard.db import AppDatabase, User
 from mira.dashboard.routers import repos
-from mira.index.store import IndexStore
+from mira.index.store import DependencyRanking, IndexStore
 from tests.dependency_ranking_cases import ranking_summaries
 
 
@@ -73,3 +73,29 @@ def test_blast_badge_ranks_files_by_dependents(store: IndexStore) -> None:
     assert "a.py" in svg
     assert "d.py" in svg
     assert "b.py" not in svg
+
+
+def test_blast_badge_ranks_by_inbound_references(
+    monkeypatch: pytest.MonkeyPatch, store: IndexStore
+) -> None:
+    # The badge has always ranked by inbound reference rows, not by distinct
+    # callers: one caller using many of a file's symbols weighs more.
+    rankings = [
+        DependencyRanking("many-callers.py", "", ["x"], dependent_count=5, reference_count=5),
+        DependencyRanking("one.py", "", ["a", "b"], dependent_count=2, reference_count=9),
+        DependencyRanking("two.py", "", ["a", "b"], dependent_count=2, reference_count=8),
+        DependencyRanking("three.py", "", ["a", "b"], dependent_count=2, reference_count=7),
+    ]
+    monkeypatch.setattr(store, "get_dependency_rankings", lambda: rankings)
+    rendered: dict[str, list[str]] = {}
+
+    def fake_svg(*, changed_files: list[str], internal_deps: list[str], **_: object) -> str:
+        rendered.update(core=changed_files, internal=internal_deps)
+        return "<svg/>"
+
+    monkeypatch.setattr(blast_svg, "generate_blast_svg", fake_svg)
+    viewer = SimpleNamespace(state=SimpleNamespace(user=User(id=2, username="bob", is_admin=False)))
+
+    repos.get_blast_radius_svg("acme", "web", viewer)  # type: ignore[arg-type]
+
+    assert rendered == {"core": ["one.py", "two.py", "three.py"], "internal": ["many-callers.py"]}

@@ -230,9 +230,12 @@ def get_blast_radius_svg(owner: str, repo: str, request: Request) -> FastAPIResp
     file_scores: list[tuple[str, int]] = []
     try:
         with _open_store(owner, repo) as store:
-            file_scores = [(r.path, r.dependent_count) for r in store.get_dependency_rankings()]
+            file_scores = [(r.path, r.reference_count) for r in store.get_dependency_rankings()]
     except Exception:
         pass
+    # The badge ranks by inbound reference rows; the store orders by distinct
+    # callers. Ties keep path order, as they always have.
+    file_scores.sort(key=lambda x: (-x[1], x[0]))
 
     # Top 3 most-depended-on = "core" files (center)
     core_files = [f for f, _ in file_scores[:3]]
