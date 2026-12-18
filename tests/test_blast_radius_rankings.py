@@ -84,7 +84,10 @@ def test_blast_badge_ranks_by_inbound_references(
         DependencyRanking("many-callers.py", "", ["x"], dependent_count=5, reference_count=5),
         DependencyRanking("one.py", "", ["a", "b"], dependent_count=2, reference_count=9),
         DependencyRanking("two.py", "", ["a", "b"], dependent_count=2, reference_count=8),
-        DependencyRanking("three.py", "", ["a", "b"], dependent_count=2, reference_count=7),
+        # Tied counts, listed out of path order: ties must still come out by
+        # path, and the tie straddles the core/internal boundary.
+        DependencyRanking("zeta.py", "", ["a", "b"], dependent_count=2, reference_count=7),
+        DependencyRanking("alpha.py", "", ["a", "b"], dependent_count=1, reference_count=7),
     ]
     monkeypatch.setattr(store, "get_dependency_rankings", lambda: rankings)
     rendered: dict[str, list[str]] = {}
@@ -98,4 +101,7 @@ def test_blast_badge_ranks_by_inbound_references(
 
     repos.get_blast_radius_svg("acme", "web", viewer)  # type: ignore[arg-type]
 
-    assert rendered == {"core": ["one.py", "two.py", "three.py"], "internal": ["many-callers.py"]}
+    assert rendered == {
+        "core": ["one.py", "two.py", "alpha.py"],
+        "internal": ["zeta.py", "many-callers.py"],
+    }
