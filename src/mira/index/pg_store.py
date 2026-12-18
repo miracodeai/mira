@@ -270,10 +270,10 @@ CREATE INDEX IF NOT EXISTS idx_pg_vuln_severity
     ON vulnerabilities(severity);
 """
 
-# Module-level shared connection — initialized lazily
 # Paths per query in ``get_summaries``; bounds each result set and array.
 _SUMMARY_BATCH_SIZE = 1000
 
+# Module-level shared connection — initialized lazily
 _pg_conn = None
 _schema_initialized = False
 _lock = threading.Lock()
