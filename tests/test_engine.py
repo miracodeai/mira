@@ -3598,3 +3598,237 @@ class TestOpenThreadKeyIssues:
             is_outdated=True,
         )
         assert _with_open_thread_issues([], [outdated]) == []
+
+
+@pytest.fixture
+def github_walkthrough(request, monkeypatch, tmp_path, mock_llm, mock_provider):
+    from contextlib import closing
+
+    from fastapi import BackgroundTasks
+    from github import GithubException
+
+    from mira.exceptions import ReviewDeliveryError
+    from mira.index.store import IndexStore
+    from mira.platforms.github import webhook
+    from mira.providers.github import GitHubProvider
+    from mira.review_outcome import ReviewOutcome
+
+    monkeypatch.setenv("MIRA_INDEX_DIR", str(tmp_path))
+    if getattr(request, "param", "sqlite") == "postgres":
+        monkeypatch.setenv("DATABASE_URL", request.getfixturevalue("postgres_url"))
+    else:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+    config = MiraConfig()
+    config.review.review_on_synchronize = False
+    config.review.agentic_tools = False
+    monkeypatch.setattr(webhook, "load_config", lambda: config)
+    monkeypatch.setattr(webhook, "_record_pr_lifecycle", MagicMock())
+    monkeypatch.setattr(webhook, "run_pr_review", AsyncMock())
+    auth = AsyncMock()
+    auth.get_bot_identity.return_value = "mira"
+    auth.get_installation_token.return_value = "token"
+    client = MagicMock()
+    monkeypatch.setattr(GitHubProvider, "_make_client", lambda self, token: client)
+    monkeypatch.setattr("mira.providers.github._retry_transient", lambda fn: fn)
+    repo = client.get_repo.return_value
+    issue = repo.get_issue.return_value
+    pr = repo.get_pull.return_value
+    pr.get_commits.return_value = [MagicMock()]
+    rejected = GithubException(401, {"message": "Bad credentials"}, {})
+    pr.create_review.side_effect = rejected
+    comment = SimpleNamespace(
+        id=42,
+        body="",
+        user=SimpleNamespace(login="mira[bot]", type="Bot"),
+        issue_url="https://api.github.com/repos/test/repo/issues/1",
+    )
+    state = SimpleNamespace(comment=comment, writes=[], errors=[None, None, 401, 401], issue=issue)
+
+    def write(body):
+        state.writes.append(body)
+        if state.errors and (status := state.errors.pop(0)):
+            raise GithubException(status, {"message": "Rejected"}, {})
+        comment.body = body
+        return comment
+
+    issue.create_comment.side_effect = write
+    issue.get_comments.side_effect = lambda: [comment] if comment.body else []
+    issue.get_comment.return_value = comment
+    comment.edit = write
+    provider = GitHubProvider("token")
+    for method in ("post_comment", "find_bot_comment", "update_comment", "post_review"):
+        setattr(mock_provider, method, getattr(provider, method))
+    info = mock_provider.get_pr_info.return_value
+    mock_provider.get_file_content.return_value = ""
+    mock_provider.get_all_bot_threads.return_value = []
+    engine = ReviewEngine(config=config, llm=mock_llm, provider=mock_provider, bot_name="mira")
+
+    async def review():
+        with pytest.raises(ReviewDeliveryError):
+            await engine.review_pr(info.url)
+        with closing(IndexStore.open("test", "repo", allow_fallback=False)) as store:
+            if getattr(request, "param", "sqlite") == "postgres":
+                from mira.index.pg_store import PgIndexStore
+
+                assert isinstance(store, PgIndexStore)
+            event = store.list_review_events_for_pr(1)[0]
+        outcome = ReviewOutcome.from_json(event.outcome_json)
+        assert outcome.coverage == "complete"
+        assert outcome.failed == outcome.retained == 3
+
+    async def dispatch(action="edited", **pr_fields):
+        tasks = BackgroundTasks()
+        payload = {
+            "action": action,
+            "sender": {"login": "alice"},
+            "installation": {"id": 123},
+            "repository": {"owner": {"login": "test"}, "name": "repo"},
+            "pull_request": {
+                "number": 1,
+                "base": {"ref": "main"},
+                "html_url": info.url,
+                **pr_fields,
+            },
+        }
+        assert (
+            await webhook.dispatch_github_event("pull_request", payload, auth, "mira", tasks)
+            == "ignored"
+        )
+        await tasks()
+        webhook.run_pr_review.assert_not_awaited()
+
+    state.provider = mock_provider
+    state.info = info
+    state.review = review
+    state.dispatch = dispatch
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["edited", "synchronize"])
+@pytest.mark.parametrize("github_walkthrough", ["sqlite", "postgres"], indirect=True)
+async def test_recover_walkthrough(github_walkthrough, action, mock_llm):
+    gh = github_walkthrough
+    await gh.review()
+    assert len(gh.writes) == 4
+    assert "Reviewing this PR" in gh.writes[0]
+    assert "Code review in progress" in gh.comment.body == gh.writes[1]
+    assert "walkthrough could not be posted" in gh.writes[3]
+    calls = list(mock_llm.mock_calls)
+    await gh.dispatch(action)
+    assert "Review finished" in gh.comment.body
+    assert "0 delivered, 3 failed, 0 unconfirmed" in gh.comment.body
+    assert "Code review in progress" not in gh.comment.body
+    gh.issue.reset_mock()
+    await gh.dispatch(action)
+    assert not gh.issue.mock_calls
+    assert len(gh.writes) == 5
+    assert mock_llm.mock_calls == calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("errors", [[], [None, None, 422]])
+async def test_published_walkthrough_needs_no_repair(github_walkthrough, errors):
+    gh = github_walkthrough
+    gh.errors = errors.copy()
+    await gh.review()
+    assert "Code review in progress" not in gh.comment.body
+    assert ("walkthrough could not be posted" in gh.comment.body) == bool(errors)
+    gh.issue.reset_mock()
+    await gh.dispatch()
+    assert not gh.issue.mock_calls
+    assert len(gh.writes) == (4 if errors else 3)
+
+
+@pytest.mark.asyncio
+async def test_retry_walkthrough_on_later_event(github_walkthrough):
+    import asyncio
+
+    gh = github_walkthrough
+    await gh.review()
+    gh.errors = [401]
+    await gh.dispatch()
+    assert "Code review in progress" in gh.comment.body
+    await asyncio.gather(gh.dispatch("synchronize"), gh.dispatch())
+    assert len(gh.writes) == 6
+    assert "Review finished" in gh.comment.body
+
+
+@pytest.mark.asyncio
+async def test_walkthrough_requires_matching_comment_and_outcome(github_walkthrough):
+    from contextlib import closing
+
+    from mira.index.store import IndexStore
+
+    gh = github_walkthrough
+    await gh.dispatch()
+    assert not gh.issue.mock_calls
+    await gh.review()
+    original = gh.comment.body
+    await gh.dispatch(body="@mira ignore")
+    gh.comment.user.login = "alice"
+    await gh.dispatch()
+    gh.comment.user.login = "mira[bot]"
+    gh.comment.body += "\nHuman edit"
+    await gh.dispatch()
+    gh.comment.body = original
+    with closing(IndexStore.open("test", "repo")) as store:
+        store.record_review(1, "Later run", gh.info.url, 0, 0, 0, outcome_json="{}")
+    await gh.dispatch()
+    assert len(gh.writes) == 4
+
+
+@pytest.mark.asyncio
+async def test_delayed_event_during_new_review(github_walkthrough):
+    gh = github_walkthrough
+    await gh.review()
+    previous = gh.comment.body
+    update = gh.provider.update_comment
+
+    observed = []
+
+    async def update_and_dispatch(info, comment_id, body):
+        await update(info, comment_id, body)
+        if "Code review in progress" in body:
+            await gh.dispatch()
+            observed.append(gh.comment.body)
+
+    gh.provider.update_comment = update_and_dispatch
+    await gh.review()
+    assert observed == [gh.writes[5]]
+    assert observed[0] != previous
+    assert len(gh.writes) == 7
+    assert "Code review in progress" not in gh.comment.body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("github_walkthrough", ["sqlite", "postgres"], indirect=True)
+async def test_new_walkthrough_wins_race_with_repair(github_walkthrough):
+    import asyncio
+    import threading
+
+    gh = github_walkthrough
+    await gh.review()
+    editing = threading.Event()
+    release = threading.Event()
+    write = gh.comment.edit
+
+    def pause_repair(body):
+        if "Review finished" in body:
+            editing.set()
+            release.wait(timeout=5)
+        write(body)
+
+    gh.comment.edit = pause_repair
+    repair = asyncio.create_task(gh.dispatch())
+    assert await asyncio.to_thread(editing.wait, 5)
+    new_body = f"{WALKTHROUGH_MARKER}\n*🔍 Reviewing this PR…*\n<!-- mira-run:new -->"
+    update = asyncio.create_task(gh.provider.update_comment(gh.info, gh.comment.id, new_body))
+    try:
+        # The repair has read the old body and is about to commit its edit.
+        done, _ = await asyncio.wait([update], timeout=0.1)
+        assert not done
+    finally:
+        release.set()
+        await asyncio.gather(repair, update)
+    assert gh.comment.body == new_body
