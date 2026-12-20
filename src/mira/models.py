@@ -531,6 +531,19 @@ class ReviewResult:
         return self.delivery
 
 
+@dataclass(frozen=True)
+class CIResult:
+    name: str
+    state: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class CIStatus:
+    results: tuple[CIResult, ...]
+    partial: bool = False
+
+
 @dataclass
 class PRInfo:
     """Metadata about a pull request."""

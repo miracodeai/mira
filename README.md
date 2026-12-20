@@ -125,6 +125,10 @@ docker run -p 8000:8000 --env-file .env \
 
 **2. Install the app** on your repos — every PR gets reviewed.
 
+**GitHub CI context** — Mira includes a snapshot of check runs and commit statuses for the PR head in review prompts. Checks read access is included in the existing **Checks: Read & Write** permission. Grant **Commit statuses: Read** to include legacy statuses. Reviews continue with whatever is available, without waiting for pending jobs.
+
+Mira reads up to 300 results per source in the base repository, so fork-only and merge-commit checks may be absent. The model sees counts, selected names and short failure excerpts from check output or status descriptions. Mira skips its own check and never downloads logs or artifacts.
+
 **Bitbucket Cloud** — instead of the GitHub App creds, set:
 
 ```bash
