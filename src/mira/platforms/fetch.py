@@ -140,6 +140,14 @@ class RepoFetcher(Protocol):
     ) -> dict[str, str] | None: ...
 
 
+class ArchiveContents(dict[str, str]):
+    """Archive text and paths deliberately excluded before reading their bytes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.excluded_paths: set[str] = set()
+
+
 def _strip_tarball(
     blob: bytes,
     max_file_size: int,
@@ -151,19 +159,23 @@ def _strip_tarball(
     Both GitHub and GitLab wrap files under a single top-level dir
     (``owner-repo-{sha}/`` / ``repo-{ref}-{sha}/``); we strip whatever it is.
     """
-    out: dict[str, str] = {}
+    out = ArchiveContents()
     try:
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
             for member in tf:
-                if not member.isfile():
-                    continue
-                if max_file_size and member.size > max_file_size:
-                    continue
                 parts = member.name.split("/", 1)
                 if len(parts) != 2 or not parts[1]:
                     continue
                 rel_path = parts[1]
                 if indexable_paths is not None and rel_path not in indexable_paths:
+                    continue
+                if member.issym() or member.islnk():
+                    out.excluded_paths.add(rel_path)
+                    continue
+                if not member.isfile():
+                    continue
+                if max_file_size and member.size > max_file_size:
+                    out.excluded_paths.add(rel_path)
                     continue
                 f = tf.extractfile(member)
                 if f is None:

@@ -154,6 +154,7 @@ class RepoDetail(BaseModel):
     external_refs_count: int
     lines_count: int = 0
     last_indexed: str | None = None
+    index_status: str | None = None
     # Stored auto-review destination-branch policy for this repo:
     # "inherit" (deployment default), "override" (these patterns) or
     # "disable".
@@ -568,6 +569,7 @@ async def _run_initial_indexing(default_mode: str) -> None:
     from mira.index.indexer import IndexingRecoveryPending, index_repo
     from mira.llm import create_llm
     from mira.platforms.fetch import EmptyRepoError, make_fetcher
+    from mira.platforms.index_handlers import publish_incomplete_index
 
     try:
         config = load_config()
@@ -624,9 +626,6 @@ async def _run_initial_indexing(default_mode: str) -> None:
                 )
                 tracker.complete(full_name, count, expected=job)
             logger.info("Indexed %s: %d files", full_name, count)
-            from mira.outbound_webhooks import INDEXING_COMPLETED, dispatch_event
-
-            await dispatch_event(INDEXING_COMPLETED, {"repo": full_name, "files_indexed": count})
         except IndexingSuperseded:
             if job is not None:
                 tracker.discard(job)
@@ -634,11 +633,14 @@ async def _run_initial_indexing(default_mode: str) -> None:
         except Exception as exc:
             try:
                 with store.index_write(run) if store is not None and run else nullcontext():
-                    if isinstance(exc, IndexingRecoveryPending):
-                        status = "indexing"
+                    if isinstance(exc, IndexingRecoveryPending) and store is not None:
+                        status = "incomplete"
+                        publish_incomplete_index(_app_db, store, owner, repo, platform, str(exc))
                     else:
                         status = "empty" if isinstance(exc, EmptyRepoError) else "failed"
-                    _app_db.set_repo_status(owner, repo, status, error=str(exc), platform=platform)
+                        _app_db.set_repo_status(
+                            owner, repo, status, error=str(exc), platform=platform
+                        )
                     if job is None:
                         logger.exception("Failed to start indexing %s", full_name)
                     elif status == "empty":
@@ -649,6 +651,15 @@ async def _run_initial_indexing(default_mode: str) -> None:
             except IndexingSuperseded:
                 if job is not None:
                     tracker.discard(job)
+        else:
+            from mira.outbound_webhooks import INDEXING_COMPLETED, dispatch_event
+
+            try:
+                await dispatch_event(
+                    INDEXING_COMPLETED, {"repo": full_name, "files_indexed": count}
+                )
+            except Exception:
+                logger.exception("Could not notify index completion for %s", full_name)
         finally:
             if store is not None:
                 store.close()

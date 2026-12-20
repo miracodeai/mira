@@ -6,6 +6,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+PUSH_INDEXABLE_STATUSES = frozenset({"ready", "indexing", "incomplete"})
+
 
 @dataclass
 class RepoIndexStatus:

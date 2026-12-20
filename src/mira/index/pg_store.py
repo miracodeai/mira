@@ -681,29 +681,44 @@ class PgIndexStore(_StoreSharedMixin):
         self._url = url
         _get_conn(url)  # eager connect + schema init
 
+    def _lock_index_run(self, conn: Any, token: str, *, initial_pending: bool) -> bool:
+        # An existing installation can start multiple workers at once.
+        if conn.execute("SELECT to_regclass('index_runs')").fetchone()[0] is None:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext('mira.index_runs'), 371)")
+            conn.execute(_INDEX_RUNS_SCHEMA)
+        key = (self._owner, self._repo)
+        conn.execute(
+            "INSERT INTO index_runs (owner, repo, token, pending) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (owner, repo) DO NOTHING",
+            (*key, token, initial_pending),
+        )
+        (pending,) = conn.execute(
+            "SELECT pending FROM index_runs WHERE owner=%s AND repo=%s FOR UPDATE", key
+        ).fetchone()
+        return bool(pending)
+
     def claim_index_run(self) -> IndexRun:
         if _index_write_connection.get() is not None:
             raise RuntimeError("Cannot claim an index run inside another transaction")
         token = uuid4().hex
-        key = (self._owner, self._repo)
         with _index_transaction(self._url) as conn:
-            # An existing installation can start multiple workers at once.
-            if conn.execute("SELECT to_regclass('index_runs')").fetchone()[0] is None:
-                conn.execute("SELECT pg_advisory_xact_lock(hashtext('mira.index_runs'), 371)")
-                conn.execute(_INDEX_RUNS_SCHEMA)
-            conn.execute(
-                "INSERT INTO index_runs (owner, repo, token, pending) VALUES (%s, %s, %s, FALSE) "
-                "ON CONFLICT (owner, repo) DO NOTHING",
-                (*key, token),
-            )
-            (pending,) = conn.execute(
-                "SELECT pending FROM index_runs WHERE owner=%s AND repo=%s FOR UPDATE", key
-            ).fetchone()
+            pending = self._lock_index_run(conn, token, initial_pending=False)
             conn.execute(
                 "UPDATE index_runs SET token=%s, pending=TRUE WHERE owner=%s AND repo=%s",
-                (token, *key),
+                (token, self._owner, self._repo),
             )
         return IndexRun(token, pending)
+
+    @contextmanager
+    def index_restart_status(self) -> Iterator[bool]:
+        """Hold the write fence while publishing whether recovery is pending."""
+        with _index_transaction(self._url) as conn:
+            pending = self._lock_index_run(conn, uuid4().hex, initial_pending=True)
+            context = _index_write_connection.set((self, conn))
+            try:
+                yield pending
+            finally:
+                _index_write_connection.reset(context)
 
     @contextmanager
     def index_write(self, run: IndexRun) -> Iterator[None]:

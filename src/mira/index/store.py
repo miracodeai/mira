@@ -621,6 +621,19 @@ class IndexStore(_StoreSharedMixin):
         return IndexRun(token, bool(previous and previous[0]))
 
     @contextmanager
+    def index_restart_status(self) -> Iterator[bool]:
+        """Hold the write fence while publishing whether recovery is pending."""
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                "INSERT INTO index_runs (id, token, pending) VALUES (1, ?, 1) "
+                "ON CONFLICT(id) DO NOTHING",
+                (uuid4().hex,),
+            )
+            (pending,) = self._conn.execute("SELECT pending FROM index_runs WHERE id=1").fetchone()
+            yield bool(pending)
+
+    @contextmanager
     def index_write(self, run: IndexRun) -> Iterator[None]:
         """Hold ownership and publish a synchronous batch in one transaction."""
         if self._conn.in_transaction:

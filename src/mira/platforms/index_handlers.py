@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from contextlib import closing
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -11,6 +13,9 @@ from mira.index.indexer import IndexingRecoveryPending, index_diff, index_repo
 from mira.index.store import IndexingSuperseded, IndexStore
 from mira.llm import create_llm
 from mira.platforms.fetch import EmptyRepoError, IncompleteTreeError, RepoFetcher
+
+if TYPE_CHECKING:
+    from mira.dashboard.db import AppDatabase
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +27,52 @@ def _get_app_db():
     from mira.dashboard.api import _app_db
 
     return _app_db
+
+
+def reconcile_repo_index_statuses() -> None:
+    """Recover stalled publication using the store's durable run marker."""
+    app_db = _get_app_db()
+    for repo in app_db.list_repos():
+        if repo.status != "indexing":
+            continue
+        try:
+            with (
+                closing(
+                    IndexStore.open(
+                        repo.owner, repo.repo, platform=repo.platform, allow_fallback=False
+                    )
+                ) as store,
+                store.index_restart_status() as pending,
+            ):
+                current = app_db.get_repo(repo.owner, repo.repo, platform=repo.platform)
+                if current is None or current.status != "indexing":
+                    continue
+                status = "incomplete" if pending else "ready"
+                error = "Indexing was interrupted. Update the index to resume." if pending else ""
+                app_db.set_repo_status(
+                    repo.owner,
+                    repo.repo,
+                    status,
+                    files_indexed=len(store.all_paths()),
+                    error=error,
+                    platform=repo.platform,
+                )
+        except Exception:
+            logger.exception("Failed to reconcile index status for %s/%s", repo.owner, repo.repo)
+
+
+def publish_incomplete_index(
+    app_db: AppDatabase, store: IndexStore, owner: str, repo: str, platform: str, reason: str
+) -> None:
+    """Publish the retained count without advancing the last completed index time."""
+    app_db.set_repo_status(
+        owner,
+        repo,
+        "incomplete",
+        files_indexed=len(store.all_paths()),
+        error=reason,
+        platform=platform,
+    )
 
 
 async def run_incremental_index(
@@ -143,6 +194,14 @@ async def run_incremental_index(
     except IndexingSuperseded:
         logger.info("Indexing superseded for %s/%s", owner, repo)
     except IndexingRecoveryPending as exc:
+        # The established incremental path keeps the last published status
+        # while recovery is pending. A full scan must not publish a partial index as ready.
+        if full_reindex:
+            try:
+                with store.index_write(run):
+                    publish_incomplete_index(app_db, store, owner, repo, platform, str(exc))
+            except IndexingSuperseded:
+                return
         logger.warning("Index recovery still pending for %s/%s: %s", owner, repo, exc)
     finally:
         store.close()

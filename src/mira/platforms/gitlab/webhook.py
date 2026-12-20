@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from mira.config import load_config
+from mira.index.status import PUSH_INDEXABLE_STATUSES
 from mira.platforms import profiles
 from mira.platforms.auth import PlatformAuth
 from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
@@ -157,7 +158,7 @@ async def handle_gitlab_push(
     default_branch = project.get("default_branch", "main")
 
     repo_record = _get_app_db().get_repo(owner, repo, platform="gitlab")
-    if not repo_record or repo_record.status not in ("ready", "indexing"):
+    if not repo_record or repo_record.status not in PUSH_INDEXABLE_STATUSES:
         logger.debug("GitLab push to %s/%s skipped — not indexed", owner, repo)
         on_skip(SkipReason.INDEX_STATUS)
         return
