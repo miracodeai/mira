@@ -21,7 +21,7 @@ from mira.core.engine import (
     _restrict_diff_to_paths,
     _security_relevant_files,
 )
-from mira.core.threads import _extract_sections
+from mira.core.threads import _extract_sections, resolve_verified_threads
 from mira.exceptions import ProviderError
 from mira.llm.provider import LLMProvider
 from mira.models import (
@@ -1610,6 +1610,21 @@ class TestThreadResolution:
         provider_with_threads.resolve_threads.assert_awaited_once()
         resolved_ids = provider_with_threads.resolve_threads.call_args[0][1]
         assert resolved_ids == ["T1"]
+
+    @pytest.mark.asyncio
+    async def test_reads_files_at_head_sha(
+        self, provider_with_threads: AsyncMock, threads: list[UnresolvedThread]
+    ):
+        """A fork's branch does not exist in the base repo, so the commit SHA is the ref."""
+        pr_info = replace(provider_with_threads.get_pr_info.return_value, head_sha="abc123")
+        llm = MagicMock(spec=LLMProvider)
+        llm.complete = AsyncMock(return_value=json.dumps({"results": []}))
+
+        await resolve_verified_threads(provider_with_threads, llm, pr_info, "mira", dry_run=True)
+
+        provider_with_threads.get_file_content.assert_awaited_once_with(
+            pr_info, "src/app.py", "abc123"
+        )
 
     @pytest.mark.asyncio
     async def test_auto_resolve_disabled_skips_resolution(
