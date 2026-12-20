@@ -59,6 +59,7 @@ async def _register_and_index_repo(platform: str, env_token: str, body: BaseMode
     async def _index() -> None:
         from mira.index.indexer import IndexingRecoveryPending, index_repo
         from mira.platforms.fetch import EmptyRepoError, make_fetcher
+        from mira.platforms.index_handlers import publish_incomplete_index
 
         store = None
         run = None
@@ -89,13 +90,16 @@ async def _register_and_index_repo(platform: str, env_token: str, body: BaseMode
         except Exception as exc:
             try:
                 with store.index_write(run) if store is not None and run else nullcontext():
-                    if isinstance(exc, IndexingRecoveryPending):
-                        status = "indexing"
+                    if isinstance(exc, IndexingRecoveryPending) and store is not None:
+                        status = "incomplete"
+                        publish_incomplete_index(
+                            _api._app_db, store, owner, repo, platform, str(exc)
+                        )
                     else:
                         status = "empty" if isinstance(exc, EmptyRepoError) else "failed"
-                    _api._app_db.set_repo_status(
-                        owner, repo, status, error=str(exc), platform=platform
-                    )
+                        _api._app_db.set_repo_status(
+                            owner, repo, status, error=str(exc), platform=platform
+                        )
                     if status == "failed":
                         logger.exception(
                             "%s indexing failed for %s/%s", platform.title(), owner, repo

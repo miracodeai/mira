@@ -459,7 +459,7 @@ def get_packages(owner: str, repo: str) -> list[PackageModel]:
 
 @router.post("/api/repos/{owner:path}/{repo}/index")
 async def trigger_index(owner: str, repo: str, request: Request, full: bool = False) -> dict:
-    """Trigger indexing for a repo. full=true wipes and re-indexes everything."""
+    """Trigger indexing for a repo. full=true re-indexes every eligible file."""
     _require_admin(request)
     from mira.index.status import tracker
 
@@ -522,8 +522,9 @@ async def trigger_index(owner: str, repo: str, request: Request, full: bool = Fa
     # Run indexing in background
 
     from mira.config import load_config
-    from mira.index.indexer import IndexingCancelled, index_repo
+    from mira.index.indexer import IndexingCancelled, IndexingRecoveryPending, index_repo
     from mira.llm import create_llm
+    from mira.platforms.index_handlers import publish_incomplete_index
 
     async def _do_index() -> None:
         store = None
@@ -536,6 +537,8 @@ async def trigger_index(owner: str, repo: str, request: Request, full: bool = Fa
             llm = create_llm(llm_config_for("indexing", config.llm))
             store = IndexStore.open(owner, repo, platform=platform, allow_fallback=False)
             run = store.claim_index_run()
+            with store.index_write(run):
+                _api._app_db.set_repo_status(owner, repo, "indexing", platform=platform)
             count = await index_repo(
                 owner=owner,
                 repo=repo,
@@ -562,9 +565,6 @@ async def trigger_index(owner: str, repo: str, request: Request, full: bool = Fa
             logger.info(
                 "Index %s for %s: %d files", "rebuild" if full else "update", full_name, count
             )
-            from mira.outbound_webhooks import INDEXING_COMPLETED, dispatch_event
-
-            await dispatch_event(INDEXING_COMPLETED, {"repo": full_name, "files_indexed": count})
         except IndexingSuperseded:
             tracker.discard(job)
             logger.info("Indexing superseded for %s", full_name)
@@ -572,20 +572,47 @@ async def trigger_index(owner: str, repo: str, request: Request, full: bool = Fa
             try:
                 with store.index_write(run) if store is not None and run else nullcontext():
                     if isinstance(exc, IndexingCancelled):
+                        if store is not None:
+                            publish_incomplete_index(
+                                _api._app_db,
+                                store,
+                                owner,
+                                repo,
+                                platform,
+                                "Indexing was cancelled. Update the index to resume.",
+                            )
                         tracker.cancel(full_name, exc.files_indexed, expected=job)
                         logger.info(
                             "Indexing cancelled for %s after %d files", full_name, exc.files_indexed
                         )
+                    elif isinstance(exc, IndexingRecoveryPending) and store is not None:
+                        publish_incomplete_index(
+                            _api._app_db, store, owner, repo, platform, str(exc)
+                        )
+                        tracker.fail(full_name, str(exc), expected=job)
                     elif isinstance(exc, EmptyRepoError):
                         _api._app_db.set_repo_status(
                             owner, repo, "empty", error=str(exc), platform=platform
                         )
                         tracker.complete(full_name, 0, expected=job)
                     else:
+                        if store is not None and run is not None:
+                            publish_incomplete_index(
+                                _api._app_db, store, owner, repo, platform, str(exc)
+                            )
                         tracker.fail(full_name, str(exc), expected=job)
                         logger.exception("Indexing failed for %s", full_name)
             except IndexingSuperseded:
                 tracker.discard(job)
+        else:
+            from mira.outbound_webhooks import INDEXING_COMPLETED, dispatch_event
+
+            try:
+                await dispatch_event(
+                    INDEXING_COMPLETED, {"repo": full_name, "files_indexed": count}
+                )
+            except Exception:
+                logger.exception("Could not notify index completion for %s", full_name)
         finally:
             if store is not None:
                 store.close()
@@ -722,6 +749,7 @@ def get_repo_detail(owner: str, repo: str) -> RepoDetail:
             external_refs_count=total_external_refs,
             lines_count=total_loc,
             last_indexed=last_indexed,
+            index_status=repo_record.status if repo_record else None,
             base_branch_policy=_parse_base_branch_policy(
                 repo_record.base_branch_policy if repo_record else ""
             ),

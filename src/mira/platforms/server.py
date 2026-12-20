@@ -28,6 +28,7 @@ from mira.platforms.github.webhook import (
     backfill_missing_indexes,
     dispatch_github_event,
 )
+from mira.platforms.index_handlers import reconcile_repo_index_statuses
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await asyncio.to_thread(reconcile_repo_index_statuses)
+
         # Backfill is a GitHub-installation concept; skip it on GitLab-only.
         backfill_task = (
             asyncio.create_task(backfill_missing_indexes(app_auth))

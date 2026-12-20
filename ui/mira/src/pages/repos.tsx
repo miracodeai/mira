@@ -157,6 +157,12 @@ function StatusBadge({ status, error }: { status: string; error?: string }) {
           Indexing
         </Badge>
       )
+    case "incomplete":
+      return (
+        <Badge variant="outline" title={error}>
+          Index incomplete
+        </Badge>
+      )
     case "ready":
       return null
     case "empty":

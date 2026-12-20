@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from mira.config import load_config
 from mira.index.indexer import _should_index
+from mira.index.status import PUSH_INDEXABLE_STATUSES
 from mira.index.store import IndexStore, rename_repo_index
 from mira.models import PRInfo
 from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
@@ -1231,7 +1232,7 @@ async def handle_push_index(
         # Check repo status — only re-index repos that are already indexed
         app_db = _get_app_db()
         repo_record = app_db.get_repo(owner, repo_name)
-        if not repo_record or repo_record.status not in ("ready", "indexing"):
+        if not repo_record or repo_record.status not in PUSH_INDEXABLE_STATUSES:
             logger.debug(
                 "Push to %s/%s skipped — repo status is %s",
                 owner,
@@ -1285,33 +1286,6 @@ def _index_is_populated(owner: str, repo: str) -> bool:
         return False
 
 
-def _reconcile_repo_statuses() -> None:
-    """Heal any 'indexing' rows left over from a crashed/restarted indexing job.
-
-    If the actual IndexStore has files for a repo whose row says 'indexing',
-    promote the row to 'ready' with the real file count. If the store is
-    empty, demote to 'pending' so the user can retry from the dashboard.
-    """
-    app_db = _get_app_db()
-    for r in app_db.list_repos():
-        if r.status != "indexing":
-            continue
-        try:
-            store = IndexStore.open(r.owner, r.repo, platform=r.platform)
-            count = len(store.all_paths())
-            store.close()
-        except Exception:
-            count = 0
-        if count > 0:
-            app_db.set_repo_status(
-                r.owner, r.repo, "ready", files_indexed=count, platform=r.platform
-            )
-            logger.info("Reconciled %s/%s: indexing → ready (%d files)", r.owner, r.repo, count)
-        else:
-            app_db.set_repo_status(r.owner, r.repo, "pending", platform=r.platform)
-            logger.info("Reconciled %s/%s: indexing → pending (no files)", r.owner, r.repo)
-
-
 async def backfill_missing_indexes(
     app_auth: GitHubAppAuth,
 ) -> None:
@@ -1321,10 +1295,6 @@ async def backfill_missing_indexes(
     Indexing is user-initiated via the setup page.
     """
     try:
-        # Reconcile any stale 'indexing' rows left over from a previous run
-        # that crashed or was restarted mid-flight.
-        _reconcile_repo_statuses()
-
         installations = await app_auth.list_installations()
         logger.info("Startup: found %d installation(s)", len(installations))
 

@@ -44,6 +44,7 @@ export interface RepoDetail {
   external_refs_count: number
   lines_count: number
   last_indexed: string | null
+  index_status?: string | null
   base_branch_policy?: BaseBranchPolicy | null
 }
 

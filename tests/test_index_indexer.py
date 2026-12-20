@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import sys
+import tarfile
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -12,6 +14,7 @@ import pytest
 
 from mira.config import MiraConfig
 from mira.index.indexer import (
+    IndexingRecoveryPending,
     _build_file_summary,
     _content_hash,
     _index_conventions,
@@ -22,8 +25,9 @@ from mira.index.indexer import (
     index_diff,
     index_repo,
 )
-from mira.index.store import IndexStore
+from mira.index.store import FileSummary, IndexStore
 from mira.llm import create_llm
+from mira.platforms.fetch import _strip_tarball
 
 
 class TestShouldIndex:
@@ -422,6 +426,98 @@ class TestIndexRepo:
         summary = store.get_summary("src/main.py")
         assert summary is not None
         assert summary.summary == "Main entry point."
+        store.close()
+
+    async def test_omitted_full_index_summary_retains_partial_results_for_retry(self, tmp_path):
+        store = IndexStore(str(tmp_path / "test.db"))
+        content = "# Fixture contents\n" * 100
+        fetcher = _FakeFetcher(tree=["a.py", "b.py"], tarball={"a.py": content, "b.py": content})
+        model = AsyncMock()
+        model.complete.return_value = '{"files":[{"path":"a.py","summary":"Saved first."}]}'
+
+        with pytest.raises(IndexingRecoveryPending, match="Missing"):
+            await index_repo(
+                "example",
+                "app",
+                config=MiraConfig(),
+                store=store,
+                llm=model,
+                fetcher=fetcher,
+                full=True,
+            )
+
+        assert store.all_paths() == {"a.py"}
+        assert store.get_summary("a.py").summary == "Saved first."
+        assert store.claim_index_run().needs_reconciliation
+        store.close()
+
+    async def test_partial_rebuild_retains_existing_summary_for_unreadable_file(self, tmp_path):
+        store = IndexStore(str(tmp_path / "test.db"))
+        content = "# Fixture contents\n" * 100
+        stale = FileSummary("b.py", "python", "Retain this during recovery.")
+        store.upsert_summary(stale)
+        fetcher = _FakeFetcher(tree=["a.py", "b.py"], tarball={"a.py": content})
+        model = AsyncMock()
+        model.complete.return_value = '{"files":[{"path":"a.py","summary":"Readable."}]}'
+
+        with pytest.raises(IndexingRecoveryPending, match="Missing"):
+            await index_repo(
+                "example",
+                "app",
+                config=MiraConfig(),
+                store=store,
+                llm=model,
+                fetcher=fetcher,
+                reset=True,
+            )
+
+        assert store.get_summary("a.py").summary == "Readable."
+        assert store.get_summary("b.py").summary == stale.summary
+        assert store.claim_index_run().needs_reconciliation
+        store.close()
+
+    @pytest.mark.parametrize("oversize", [False, True])
+    async def test_archive_omissions_distinguish_fetch_fallback_and_size_policy(
+        self, tmp_path, oversize
+    ):
+        store = IndexStore(str(tmp_path / "test.db"))
+        config = MiraConfig()
+        config.index.max_file_size = 1000
+        content = "# Size fixture\n" * 100
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            if oversize:
+                entry = tarfile.TarInfo("repo/omitted.py")
+                payload = content.encode()
+                entry.size = len(payload)
+                archive.addfile(entry, io.BytesIO(payload))
+        tarball = _strip_tarball(stream.getvalue(), config.index.max_file_size, "example/app")
+        fallback_content = {"omitted.py": "answer = 42\n"} if not oversize else {}
+        fetcher = _FakeFetcher(tree=["omitted.py"], contents=fallback_content, tarball=tarball)
+
+        count = await index_repo(
+            "example", "app", config=config, store=store, llm=AsyncMock(), fetcher=fetcher
+        )
+        assert count == (0 if oversize else 1)
+        assert store.all_paths() == (set() if oversize else {"omitted.py"})
+        assert not store.claim_index_run().needs_reconciliation
+        store.close()
+
+    @pytest.mark.parametrize("missing", ["package-lock.json", "AGENTS.md"])
+    async def test_unreadable_full_index_metadata_keeps_recovery_pending(self, tmp_path, missing):
+        store = IndexStore(str(tmp_path / "test.db"))
+        fetcher = _FakeFetcher(
+            tree=["source.py", missing],
+            tarball={"source.py": "answer = 42\n"},
+        )
+
+        with pytest.raises(IndexingRecoveryPending, match="Could not read every"):
+            await index_repo(
+                "example", "app", config=MiraConfig(), store=store, llm=AsyncMock(), fetcher=fetcher
+            )
+
+        assert store.all_paths() == {"source.py"}
+        assert store.claim_index_run().needs_reconciliation
         store.close()
 
     async def test_skips_files_over_size_limit(self, tmp_path):

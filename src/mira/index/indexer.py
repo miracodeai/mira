@@ -29,7 +29,7 @@ from mira.index.store import (
 )
 from mira.llm import create_llm
 from mira.llm.utils import strip_think_blocks
-from mira.platforms.fetch import RepoFetcher, make_fetcher
+from mira.platforms.fetch import ArchiveContents, RepoFetcher, make_fetcher
 
 logger = logging.getLogger(__name__)
 
@@ -507,33 +507,31 @@ async def _index_repo(
         max_file_size=max_file_size,
         indexable_paths=indexable_set,
     )
-    contents = [tarball.get(p) if tarball is not None else None for p in indexable]
-    if tarball is None:
-        logger.info("Tarball unavailable, falling back to per-file fetch")
-    if tarball is None or run.needs_reconciliation:
-        # A missing archive entry can be a fetch failure or a deliberate
-        # size cap. Retry omissions before a recovery clears pending.
-        missing = [i for i, content in enumerate(contents) if content is None]
-        fetch_tasks = [
+    contents = [tarball.get(path) if tarball is not None else None for path in indexable]
+    excluded = set(tarball.excluded_paths) if isinstance(tarball, ArchiveContents) else set()
+    # An absent archive entry is not proof of a deliberate exclusion.
+    missing_positions = [
+        i for i, content in enumerate(contents) if content is None and indexable[i] not in excluded
+    ]
+    fetched = await asyncio.gather(
+        *(
             fetcher.file_content(owner, repo, indexable[i], branch, semaphore=fetch_sem)
-            for i in missing
-        ]
-        for i, content in zip(missing, await asyncio.gather(*fetch_tasks), strict=True):
-            contents[i] = content
-
-    if run.needs_reconciliation and any(content is None for content in contents):
-        raise IndexingRecoveryPending("Could not read every file needed to reconcile the index")
+            for i in missing_positions
+        )
+    )
+    for i, content in zip(missing_positions, fetched, strict=True):
+        contents[i] = content
+    unreadable = sum(contents[i] is None for i in missing_positions)
 
     # Filter out failed fetches and compute hashes for staleness check
     file_pairs: list[tuple[str, str]] = []
     trivial_pairs: list[tuple[str, str]] = []
-    skipped_large = 0
     for path, content in zip(indexable, contents, strict=False):
         if content is None:
             continue
         # Catches the per-file fetch path, which the tarball cap doesn't cover.
         if max_file_size and len(content.encode("utf-8")) > max_file_size:
-            skipped_large += 1
+            excluded.add(path)
             continue
         if not (full or reset):
             existing = store.get_summary(path)
@@ -548,18 +546,22 @@ async def _index_repo(
             file_pairs.append((path, content))
 
     logger.info(
-        "Indexing %d files (%d trivial / skipped %d unchanged / %d over size limit)",
+        "Indexing %d files (%d trivial / %d unreadable / %d intentionally excluded)",
         len(file_pairs) + len(trivial_pairs),
         len(trivial_pairs),
-        len(indexable) - len(file_pairs) - len(trivial_pairs) - skipped_large,
-        skipped_large,
+        unreadable,
+        len(excluded),
     )
 
     with store.index_write(run):
         # Clean up deleted files
         existing_paths = store.all_paths()
         tree_set = set(tree_paths)
-        deleted = existing_paths if reset else existing_paths - tree_set
+        deleted = existing_paths - tree_set
+        if reset:
+            # A failed rebuild should not erase the previous summary for an
+            # eligible file. Replace it only when fresh input succeeds.
+            deleted |= (existing_paths - indexable_set) | (existing_paths & excluded)
         if deleted:
             store.remove_paths(list(deleted))
             logger.info("Removed %d deleted files from index", len(deleted))
@@ -634,8 +636,11 @@ async def _index_repo(
                 task.cancel()
         await asyncio.gather(*summary_tasks, return_exceptions=True)
 
-    if run.needs_reconciliation and any(path not in summarized for path, _ in file_pairs):
-        raise IndexingRecoveryPending("Missing file summaries during index reconciliation")
+    missing_count = unreadable + sum(path not in summarized for path, _ in file_pairs)
+    if missing_count:
+        raise IndexingRecoveryPending(
+            f"Missing content or summaries for {missing_count} eligible files"
+        )
 
     if cancel_check and cancel_check():
         logger.info(
@@ -661,12 +666,10 @@ async def _index_repo(
             cached_contents=tarball,
             run=run,
         )
-    except IndexingSuperseded:
+    except (IndexingSuperseded, IndexingRecoveryPending):
         raise
     except Exception as exc:
-        if run.needs_reconciliation:
-            raise
-        logger.warning("Manifest indexing failed for %s/%s: %s", owner, repo, exc)
+        raise IndexingRecoveryPending("Could not finish full manifest indexing") from exc
 
     # ── Conventions pass (no LLM calls — pure file reads) ──
     # Pull CONTRIBUTING.md / AGENTS.md / STYLE.md from the tarball cache and
@@ -685,12 +688,10 @@ async def _index_repo(
             run=run,
             platform=platform,
         )
-    except IndexingSuperseded:
+    except (IndexingSuperseded, IndexingRecoveryPending):
         raise
     except Exception as exc:
-        if run.needs_reconciliation:
-            raise
-        logger.warning("Conventions indexing failed for %s/%s: %s", owner, repo, exc)
+        raise IndexingRecoveryPending("Could not finish full conventions indexing") from exc
 
     await _summarize_directories(store, llm, llm_sem, run)
 
@@ -715,14 +716,14 @@ async def _read_paths(
     file", so those paths are fetched instead of being read as blank.
     """
     cached = cached_contents or {}
-    missing = [p for p in paths if not cached.get(p)]
+    missing = [p for p in paths if p not in cached]
     fetched: dict[str, str | None] = {}
     if missing:
         results = await asyncio.gather(
             *(fetcher.file_content(owner, repo, p, branch, semaphore=fetch_sem) for p in missing)
         )
         fetched = dict(zip(missing, results, strict=False))
-    return {p: cached.get(p) or fetched.get(p) for p in paths}
+    return {p: cached[p] if p in cached else fetched.get(p) for p in paths}
 
 
 async def _index_conventions(
@@ -753,32 +754,25 @@ async def _index_conventions(
     resolved = await _read_paths(
         owner, repo, fetcher, branch, candidates, fetch_sem, cached_contents
     )
-    if run.needs_reconciliation and any(content is None for content in resolved.values()):
-        raise IndexingRecoveryPending("Could not read every conventions file during reconciliation")
+    if any(content is None for content in resolved.values()):
+        raise IndexingRecoveryPending("Could not read every conventions file during full indexing")
     file_contents = {p: (c or "") for p, c in resolved.items()}
 
     extracted = extract_conventions(file_contents)
     if not extracted:
         return
 
-    try:
-        from mira.dashboard.api import _app_db
+    from mira.dashboard.api import _app_db
 
-        with store.index_write(run):
-            _app_db.set_repo_conventions(owner, repo, extracted, platform=platform)
-        logger.info(
-            "Extracted %d-char conventions block for %s/%s from %s",
-            len(extracted),
-            owner,
-            repo,
-            ", ".join(p for p, c in file_contents.items() if c),
-        )
-    except IndexingSuperseded:
-        raise
-    except Exception as exc:
-        if run.needs_reconciliation:
-            raise
-        logger.warning("Failed to persist conventions for %s/%s: %s", owner, repo, exc)
+    with store.index_write(run):
+        _app_db.set_repo_conventions(owner, repo, extracted, platform=platform)
+    logger.info(
+        "Extracted %d-char conventions block for %s/%s from %s",
+        len(extracted),
+        owner,
+        repo,
+        ", ".join(p for p, c in file_contents.items() if c),
+    )
 
 
 def _store_manifest_file(store: IndexStore, path: str, content: str) -> int:
@@ -826,8 +820,6 @@ async def _index_manifests(
     )
     total_packages = 0
     live = {path for path in manifest_paths if resolved[path] is not None}
-    if run.needs_reconciliation and len(live) != len(manifest_paths):
-        raise IndexingRecoveryPending("Could not read every manifest during reconciliation")
     with store.index_write(run):
         for path in manifest_paths:
             content = resolved[path]
@@ -835,6 +827,9 @@ async def _index_manifests(
                 total_packages += _store_manifest_file(store, path, content)
         # A failed fetch is not evidence that the manifest disappeared.
         store.clear_manifest_packages_for_missing_files(set(manifest_paths))
+
+    if len(live) != len(manifest_paths):
+        raise IndexingRecoveryPending("Could not read every manifest during full indexing")
 
     if total_packages:
         logger.info(

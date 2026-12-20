@@ -310,6 +310,11 @@ function RepoDetailPageContent({
           <p className="mt-1 text-xs text-muted-foreground">
             {formatRelativeTime(data.last_indexed)}
           </p>
+          {data.index_status === "incomplete" && !indexing && (
+            <p className="mt-1 text-sm text-muted-foreground">
+              Index incomplete. Update the index to resume.
+            </p>
+          )}
         </div>
         <div className="flex gap-2">
           {indexing ? (

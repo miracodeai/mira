@@ -27,6 +27,7 @@ from urllib.parse import quote
 import httpx
 
 from mira.config import load_config
+from mira.index.status import PUSH_INDEXABLE_STATUSES
 from mira.platforms import profiles
 from mira.platforms.auth import PlatformAuth
 from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
@@ -276,7 +277,7 @@ async def handle_bitbucket_push(
         return
 
     repo_record = _get_app_db().get_repo(owner, repo_name, platform="bitbucket")
-    if not repo_record or repo_record.status not in ("ready", "indexing"):
+    if not repo_record or repo_record.status not in PUSH_INDEXABLE_STATUSES:
         logger.debug("Bitbucket push to %s/%s skipped — not indexed", owner, repo_name)
         on_skip(SkipReason.INDEX_STATUS)
         return
