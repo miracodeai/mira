@@ -19,6 +19,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 from mira.exceptions import ProviderError
 from mira.models import (
     BotThreadRecord,
+    CIStatus,
     FileHistoryEntry,
     HumanReviewComment,
     OpenPRRef,
@@ -27,6 +28,7 @@ from mira.models import (
     ReviewResult,
     UnresolvedThread,
 )
+from mira.providers import github_ci
 from mira.providers.base import CHECK_RUN_NAME, BaseProvider, CheckConclusion
 
 # Shared comment-formatting helpers (re-exported for back-compat — callers and
@@ -649,6 +651,21 @@ class GitHubProvider(BaseProvider):
             "Authorization": f"token {token}",
             "Accept": "application/vnd.github+json",
         }
+
+    async def get_ci_status(self, pr_info: PRInfo) -> CIStatus | None:
+        if not re.fullmatch(r"[0-9a-f]{40}", pr_info.head_sha):
+            return None
+        repo = f"{_GITHUB_API_URL}/repos/{pr_info.owner}/{pr_info.repo}"
+        try:
+            async with asyncio.timeout(10):
+                headers = self._check_run_headers(await self._resolve_token())
+                async with httpx.AsyncClient(headers=headers, timeout=5) as client:
+                    return await github_ci.get_ci_status(
+                        client, repo, pr_info.number, pr_info.head_sha
+                    )
+        except Exception as exc:
+            logger.debug("GitHub CI unavailable: %s", type(exc).__name__)
+            return None
 
     async def start_check_run(
         self,

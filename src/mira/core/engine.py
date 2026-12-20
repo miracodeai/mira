@@ -63,6 +63,7 @@ from mira.models import (
     WALKTHROUGH_MARKER,
     BotThreadRecord,
     ChunkFailure,
+    CIStatus,
     FileChangeType,
     KeyIssue,
     OverlapFinding,
@@ -1131,6 +1132,7 @@ class ReviewEngine:
         try:
             result = await self._review_diff_internal(
                 diff_text,
+                ci_pr=pr_info,
                 pr_title=pr_info.title,
                 pr_description=pr_info.description,
                 existing_comments=unresolved_threads or None,
@@ -1593,6 +1595,7 @@ class ReviewEngine:
         resolved_threads: list[dict] | None = None,
         team_conventions: str = "",
         walkthrough_diff_text: str | None = None,
+        ci_pr: PRInfo | None = None,
         local_snapshot: GitSnapshot | None = None,
     ) -> ReviewResult:
         """Core review pipeline.
@@ -1886,9 +1889,26 @@ class ReviewEngine:
                 logger.debug("File history fetch failed: %s", exc)
                 return {}
 
-        code_context_block, file_history = await _asyncio.gather(
+        async def _fetch_ci() -> CIStatus | None:
+            fetch = getattr(self.provider, "get_ci_status", None)
+            if (
+                not fetch
+                or not ci_pr
+                or not ci_pr.head_sha
+                or self.config.llm.max_context_tokens <= 2000
+            ):
+                return None
+            try:
+                snapshot = await fetch(ci_pr)
+                return snapshot if isinstance(snapshot, CIStatus) else None
+            except Exception as exc:
+                logger.debug("CI unavailable: %s", type(exc).__name__)
+                return None
+
+        code_context_block, file_history, ci_status = await _asyncio.gather(
             _build_context(),
             _fetch_file_history(),
+            _fetch_ci(),
         )
         source_fetcher = self._agentic_source_fetcher
         repo_tree = self._agentic_repo_tree
@@ -2041,6 +2061,7 @@ class ReviewEngine:
                         learned_rules=learned_rules or None,
                         custom_rules=custom_rules or None,
                         file_history=chunk_history or None,
+                        ci_status=ci_status,
                         review_round=review_round,
                         resolved_threads=resolved_threads,
                         team_conventions=team_conventions,

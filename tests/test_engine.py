@@ -26,6 +26,8 @@ from mira.exceptions import ProviderError
 from mira.llm.provider import LLMProvider
 from mira.models import (
     WALKTHROUGH_MARKER,
+    CIResult,
+    CIStatus,
     FileChangeType,
     FileDiff,
     KeyIssue,
@@ -167,6 +169,53 @@ def mock_provider(sample_diff_text: str) -> AsyncMock:
 
 
 class TestReviewEngine:
+    async def test_ci_snapshot_shared_across_chunks(
+        self, mock_provider, mock_llm, sample_diff_text
+    ):
+        pr = replace(mock_provider.get_pr_info.return_value, head_sha="a" * 40)
+        mock_provider.get_pr_info.return_value = pr
+        mock_provider.get_ci_status.return_value = CIStatus((CIResult("Tests", "pending"),))
+        mock_llm.count_tokens.return_value = 80000
+        mock_provider.get_all_bot_threads.return_value = []
+        mock_provider.get_file_history.return_value = {}
+        engine = ReviewEngine(
+            config=MiraConfig(), llm=mock_llm, provider=mock_provider, dry_run=True
+        )
+        result = await engine.review_pr(pr.url)
+        assert not result.failed_chunks
+        assert result.total_chunks == mock_llm.review.await_count == 2
+        mock_provider.get_ci_status.assert_awaited_once_with(pr)
+        for call in mock_llm.review.await_args_list:
+            user = call.args[0][-1]["content"]
+            assert "<ci_status>" in user and "1 pending" in user and "Tests" in user
+
+        await engine.review_diff(sample_diff_text)
+        mock_provider.get_ci_status.assert_awaited_once()
+        assert "<ci_status>" not in mock_llm.review.await_args.args[0][-1]["content"]
+
+    @pytest.mark.parametrize("mode", ["unsupported", "failed", "empty", "no_sha"])
+    async def test_optional_ci(self, mock_llm, mock_provider, mode):
+        pr = mock_provider.get_pr_info.return_value
+        if mode != "no_sha":
+            pr.head_sha = "b" * 40
+        if mode == "unsupported":
+            del mock_provider.get_ci_status
+        elif mode == "failed":
+            mock_provider.get_ci_status.side_effect = TimeoutError
+        elif mode == "empty":
+            mock_provider.get_pr_diff.return_value = ""
+        mock_provider.get_all_bot_threads.return_value = []
+        mock_provider.get_file_history.return_value = {}
+        engine = ReviewEngine(
+            config=MiraConfig(), llm=mock_llm, provider=mock_provider, dry_run=True
+        )
+        await engine.review_pr(pr.url)
+        if mode in {"empty", "no_sha"}:
+            mock_provider.get_ci_status.assert_not_called()
+        if mode != "empty":
+            mock_llm.review.assert_awaited_once()
+            assert "ci_status" not in str(mock_llm.review.await_args)
+
     @pytest.mark.asyncio
     async def test_review_diff(self, mock_llm: LLMProvider, sample_diff_text: str):
         engine = ReviewEngine(config=MiraConfig(), llm=mock_llm)
@@ -2008,6 +2057,25 @@ class TestIncrementalDiff:
         mock_provider.start_check_run = AsyncMock(return_value=0)
         mock_provider.finish_check_run = AsyncMock()
         return mock_provider
+
+    async def test_incremental_ci_uses_new_head(self, monkeypatch, sample_diff_text, mock_llm):
+        provider = self._provider_with_threads_and_compare(
+            [self._make_thread()], sample_diff_text, sample_diff_text
+        )
+        pr = provider.get_pr_info.return_value
+        pr.head_sha = "e" * 40
+        provider.get_ci_status = AsyncMock(return_value=CIStatus((CIResult("Build", "failure"),)))
+        db = MagicMock()
+        db.get_last_reviewed_sha.return_value = "b" * 40
+        db.get_repo.return_value = None
+        monkeypatch.setattr("mira.dashboard.api._app_db", db)
+        engine = ReviewEngine(
+            config=MiraConfig(), llm=mock_llm, provider=provider, bot_name="mira", dry_run=True
+        )
+        result = await engine.review_pr(pr.url)
+        assert result.incremental_since == "b" * 40
+        provider.get_ci_status.assert_awaited_once_with(pr)
+        assert "1 failure" in mock_llm.review.await_args.args[0][-1]["content"]
 
     @pytest.mark.asyncio
     async def test_round_2_uses_incremental_when_sha_stored(self, monkeypatch):

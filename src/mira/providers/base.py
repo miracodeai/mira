@@ -7,6 +7,7 @@ from typing import Literal
 
 from mira.models import (
     BotThreadRecord,
+    CIStatus,
     FileHistoryEntry,
     HumanReviewComment,
     PRInfo,
@@ -188,6 +189,10 @@ class BaseProvider(abc.ABC):
     async def get_repo_tree(self, pr_info: PRInfo, ref: str) -> list[str]:
         """Every file path in the repo at a ref, for JIT cross-file context."""
         return []
+
+    async def get_ci_status(self, pr_info: PRInfo) -> CIStatus | None:
+        """Available check results for the PR head, if supported."""
+        return None
 
     async def get_file_history(
         self, pr_info: PRInfo, paths: list[str], max_per_file: int = 5
