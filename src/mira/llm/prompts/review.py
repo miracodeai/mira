@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -13,7 +15,7 @@ from mira.llm.prompt_cache import split_system_prompt
 from mira.llm.prompts.footguns import get_footguns_for_files
 from mira.llm.prompts.operator import with_operator_instructions
 from mira.llm.prompts.verify_fixes import _extract_issue_description
-from mira.models import FileDiff, UnresolvedThread
+from mira.models import CIStatus, FileDiff, UnresolvedThread
 
 _TEMPLATE_DIR = Path(__file__).parent / "templates"
 
@@ -24,6 +26,53 @@ def _get_template_env() -> Environment:
         trim_blocks=True,
         lstrip_blocks=True,
     )
+
+
+# The chunker reserves 2,000 tokens for instructions and the response.
+# Keep optional evidence small and drop it first if the prompt is full.
+_CI_BYTES = 1200
+
+
+def _ci_line(state: str, fields: dict[str, str]) -> str:
+    # Keep each record on one line, including controls and bidi overrides.
+    line = json.dumps(fields, ensure_ascii=False)
+    line = "".join(c if c.isprintable() else " " for c in line)
+    line = line.replace("<", r"\u003c").replace(">", r"\u003e")
+    return f"{state} {line}"
+
+
+def _ci_context(snapshot: CIStatus | None) -> str:
+    if not snapshot or not snapshot.results:
+        return ""
+    counts = Counter(result.state for result in snapshot.results)
+    label = "Partial results" if snapshot.partial else "Observed results"
+    summary = ", ".join(f"{n} {state}" for state, n in sorted(counts.items()))
+    lines = ["<ci_status>", f"{label}: {summary}"]
+    end = "</ci_status>"
+    omitted = "Additional results omitted."
+    priority = {
+        "failure": 0,
+        "error": 0,
+        "startup_failure": 0,
+        "timed_out": 1,
+        "action_required": 2,
+    }
+    remaining = _CI_BYTES - len("\n".join([*lines, omitted, end]).encode())
+    for result in sorted(snapshot.results, key=lambda r: (priority.get(r.state, 3), r.name)):
+        if result.state in {"success", "neutral", "skipped", "cancelled", "stale"}:
+            continue
+        fields = {"name": result.name}
+        if result.detail:
+            fields["detail"] = result.detail
+        line = _ci_line(result.state, fields)
+        if result.detail and len(line.encode()) + 1 > remaining:
+            line = _ci_line(result.state, {"name": result.name, "detail": "…"})
+        remaining -= len(line.encode()) + 1
+        if remaining < 0:
+            lines.append(omitted)
+            break
+        lines.append(line)
+    return "\n".join([*lines, end])
 
 
 def build_review_prompt(
@@ -39,6 +88,7 @@ def build_review_prompt(
     review_round: int = 1,
     resolved_threads: list[dict] | None = None,
     team_conventions: str = "",
+    ci_status: CIStatus | None = None,
 ) -> list[dict[str, str]]:
     """Build the review prompt messages for the LLM.
 
@@ -80,36 +130,41 @@ def build_review_prompt(
 
     footguns = get_footguns_for_files(files)
 
-    system_content = template.render(
-        pr_title=pr_title,
-        pr_description=pr_description,
-        file_contexts=file_contexts,
-        file_paths=file_paths,
-        confidence_threshold=config.filter.confidence_threshold,
-        max_comments=config.filter.max_comments,
-        focus_only_on_problems=config.review.focus_only_on_problems,
-        existing_comments=cleaned_comments,
-        has_code_context=bool(code_context),
-        learned_rules=learned_rules,
-        custom_rules=custom_rules,
-        file_history=history_for_template,
-        review_round=review_round,
-        resolved_threads=resolved_threads,
-        team_conventions=team_conventions,
-        footguns=footguns,
-    )
+    ci_context = _ci_context(ci_status)
+    context = {
+        "pr_title": pr_title,
+        "pr_description": pr_description,
+        "file_contexts": file_contexts,
+        "file_paths": file_paths,
+        "confidence_threshold": config.filter.confidence_threshold,
+        "max_comments": config.filter.max_comments,
+        "focus_only_on_problems": config.review.focus_only_on_problems,
+        "existing_comments": cleaned_comments,
+        "has_code_context": bool(code_context),
+        "learned_rules": learned_rules,
+        "custom_rules": custom_rules,
+        "file_history": history_for_template,
+        "review_round": review_round,
+        "resolved_threads": resolved_threads,
+        "team_conventions": team_conventions,
+        "footguns": footguns,
+    }
 
-    # Build user message with optional code context before diffs
-    user_parts = []
-    if code_context:
-        user_parts.append(code_context)
-    user_parts.extend(file_contexts)
+    user_parts = ([code_context] if code_context else []) + file_contexts
 
-    messages = [
-        *split_system_prompt(system_content),
-        {"role": "user", "content": "\n\n".join(user_parts)},
-    ]
-    return with_operator_instructions(messages, config.review.custom_instructions)
+    def render(ci: str) -> list[dict[str, str]]:
+        system_content = template.render(has_ci=bool(ci), **context)
+        parts = [ci, *user_parts] if ci else user_parts
+        messages = [
+            *split_system_prompt(system_content),
+            {"role": "user", "content": "\n\n".join(parts)},
+        ]
+        return with_operator_instructions(messages, config.review.custom_instructions)
+
+    messages = render(ci_context)
+    if ci_context and sum(len(m["content"]) for m in messages) > config.llm.max_context_tokens * 4:
+        return render("")
+    return messages
 
 
 def build_security_review_prompt(
