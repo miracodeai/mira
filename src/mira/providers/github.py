@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import itertools
 import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,7 +19,9 @@ from github import Github, GithubException
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from mira.exceptions import ProviderError
+from mira.index.store import github_walkthrough_lock
 from mira.models import (
+    WALKTHROUGH_MARKER,
     BotThreadRecord,
     FileHistoryEntry,
     HumanReviewComment,
@@ -775,8 +779,14 @@ class GitHubProvider(BaseProvider):
         def _update() -> None:
             gh_repo = gh.get_repo(f"{pr_info.owner}/{pr_info.repo}")
             issue = gh_repo.get_issue(pr_info.number)
-            comment = issue.get_comment(comment_id)
-            comment.edit(body)
+            guard = (
+                github_walkthrough_lock(pr_info.owner, pr_info.repo, pr_info.number)
+                if body.startswith(WALKTHROUGH_MARKER)
+                else nullcontext()
+            )
+            with guard:
+                comment = issue.get_comment(comment_id)
+                comment.edit(body)
 
         try:
             await asyncio.to_thread(_update)
@@ -784,6 +794,37 @@ class GitHubProvider(BaseProvider):
             raise
         except Exception as e:
             raise ProviderError(f"Failed to update comment: {e}") from e
+
+    async def repair_walkthrough(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        comment_id: int,
+        bot_login: str,
+        digest: str,
+        body: str,
+    ) -> bool:
+        gh = self._make_client(await self._resolve_token())
+
+        def repair() -> bool:
+            issue = gh.get_repo(f"{owner}/{repo}").get_issue(number)
+            # Keep the check and edit in the same worker even on cancellation.
+            with github_walkthrough_lock(owner, repo, number):
+                comment = issue.get_comment(comment_id)
+                if (
+                    comment.id == comment_id
+                    and comment.issue_url.endswith(f"/repos/{owner}/{repo}/issues/{number}")
+                    and comment.user.type == "Bot"
+                    and comment.user.login == bot_login
+                    and comment.body.startswith(WALKTHROUGH_MARKER)
+                    and hashlib.sha256(comment.body.encode()).hexdigest() == digest
+                ):
+                    comment.edit(body)
+                    return True
+                return False
+
+        return await asyncio.to_thread(repair)
 
     async def reply_to_review_comment(self, pr_info: PRInfo, comment_id: int, body: str) -> None:
         """Post a reply to an existing review (line) comment, threading it.

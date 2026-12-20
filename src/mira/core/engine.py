@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from mira.core.git_snapshot import GitSnapshot
@@ -622,7 +624,7 @@ class ReviewEngine:
         self._agentic_source_fetcher: SourceFetcher | None = None
         self._agentic_repo_tree: list[str] = []
 
-    async def _post_placeholder_comment(self, pr_info: PRInfo) -> int | None:
+    async def _post_placeholder_comment(self, pr_info: PRInfo, placeholder: str) -> int | None:
         """Post an immediate 'Reviewing this PR...' comment and return its ID.
 
         Uses the walkthrough marker so subsequent updates can swap in the
@@ -630,7 +632,6 @@ class ReviewEngine:
         """
         if not self.provider:
             return None
-        placeholder = f"{WALKTHROUGH_MARKER}\n## Mira PR Walkthrough\n\n*🔍 Reviewing this PR…*\n"
         existing_id = await self.provider.find_bot_comment(pr_info, WALKTHROUGH_MARKER)
         if existing_id is not None:
             await self.provider.update_comment(pr_info, existing_id, placeholder)
@@ -638,19 +639,21 @@ class ReviewEngine:
         await self.provider.post_comment(pr_info, placeholder)
         return await self.provider.find_bot_comment(pr_info, WALKTHROUGH_MARKER)
 
-    async def _finalize_placeholder(self, pr_info: PRInfo, comment_id: int, reason: str) -> None:
+    async def _finalize_placeholder(self, pr_info: PRInfo, comment_id: int, reason: str) -> bool:
         """Replace the in-progress placeholder with a short final note.
 
         Keeps the PR from sitting on "Reviewing this PR…" when no walkthrough
         can be shown. Best effort: a failure here is only logged.
         """
         if not self.provider:
-            return
+            return False
         markdown = f"{WALKTHROUGH_MARKER}\n## Mira PR Walkthrough\n\n*{reason}*\n"
         try:
             await self.provider.update_comment(pr_info, comment_id, markdown)
+            return True
         except Exception as exc:
             logger.warning("Failed to finalize walkthrough placeholder: %s", exc)
+            return False
 
     _CHECK_CONCLUSIONS: dict[str, tuple[CheckConclusion, str, str]] = {
         "delivery_failed": (
@@ -982,10 +985,17 @@ class ReviewEngine:
             1 for line in diff_text.splitlines() if line.startswith("+") or line.startswith("-")
         )
 
+        # Identical reviews (even of the same SHA) must have distinct owners.
+        run_marker = f"<!-- mira-run:{uuid4().hex} -->" if pr_info.platform == "github" else ""
+        placeholder = (
+            f"{WALKTHROUGH_MARKER}\n## Mira PR Walkthrough\n\n*🔍 Reviewing this PR…*\n"
+            + run_marker
+        )
+        pending_walkthrough = False
         placeholder_id: int | None = None
         if not self.dry_run:
             try:
-                placeholder_id = await self._post_placeholder_comment(pr_info)
+                placeholder_id = await self._post_placeholder_comment(pr_info, placeholder)
             except Exception as exc:
                 logger.warning("Failed to post walkthrough placeholder: %s", exc)
 
@@ -996,6 +1006,7 @@ class ReviewEngine:
         pr_file_count = 0
 
         async def _on_walkthrough_ready(wt: WalkthroughResult | None) -> None:
+            nonlocal placeholder
             if self.dry_run or wt is None or placeholder_id is None:
                 return
             try:
@@ -1005,7 +1016,10 @@ class ReviewEngine:
                     incremental_since=incremental_since,
                     pr_file_count=pr_file_count,
                 )
+                if run_marker:
+                    markdown += "\n" + run_marker
                 await self.provider.update_comment(pr_info, placeholder_id, markdown)
+                placeholder = markdown
                 _walkthrough_result[0] = wt
             except Exception as exc:
                 logger.warning("Failed to post in-progress walkthrough: %s", exc)
@@ -1337,7 +1351,7 @@ class ReviewEngine:
                     # The review itself finished; don't leave the placeholder
                     # on "Reviewing this PR…" when the walkthrough can't land.
                     if placeholder_id is not None:
-                        await self._finalize_placeholder(
+                        pending_walkthrough = not await self._finalize_placeholder(
                             pr_info,
                             placeholder_id,
                             "Review finished, but the walkthrough could not be posted. "
@@ -1363,10 +1377,13 @@ class ReviewEngine:
                 try:
                     await self.provider.update_comment(pr_info, placeholder_id, markdown)
                 except Exception as exc:
+                    pending_walkthrough = True
                     logger.warning("Failed to finalize walkthrough placeholder: %s", exc)
             else:
                 reason = result.skipped_reason or "Walkthrough was not generated."
-                await self._finalize_placeholder(pr_info, placeholder_id, reason)
+                pending_walkthrough = not await self._finalize_placeholder(
+                    pr_info, placeholder_id, reason
+                )
 
         if (
             self.config.review.pr_summary != "disable"
@@ -1467,6 +1484,14 @@ class ReviewEngine:
             categories = ",".join(sorted({c.category for c in result.comments if c.category}))
             duration = int((_time.monotonic() - _review_start) * 1000)
             reviewed_paths_json = _json.dumps(result.reviewed_paths or [])
+            outcome_json = result.outcome.to_json()
+            if pending_walkthrough and run_marker and placeholder_id is not None:
+                metadata = _json.loads(outcome_json)
+                metadata["pending_walkthrough"] = {
+                    "comment_id": placeholder_id,
+                    "sha256": hashlib.sha256(placeholder.encode()).hexdigest(),
+                }
+                outcome_json = _json.dumps(metadata)
             review_event = store.record_review(
                 pr_number=pr_info.number,
                 pr_title=pr_info.title,
@@ -1483,7 +1508,7 @@ class ReviewEngine:
                 author=pr_info.author,
                 author_avatar_url=pr_info.author_avatar_url,
                 reviewed_paths=reviewed_paths_json,
-                outcome_json=result.outcome.to_json(),
+                outcome_json=outcome_json,
             )
             # Persist retained findings, including intended comments whose delivery
             # failed or is unconfirmed; the event outcome carries the receipt.
