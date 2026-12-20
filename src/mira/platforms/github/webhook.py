@@ -3,8 +3,10 @@ handlers (PRs, comments, installations, push indexing)."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -14,10 +16,15 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Protocol
 
-from mira.config import load_config
+from mira.config import MiraConfig, load_config
 from mira.index.indexer import _should_index
-from mira.index.store import IndexStore, rename_repo_index
-from mira.models import PRInfo
+from mira.index.store import (
+    IndexStore,
+    clear_pending_walkthrough,
+    latest_github_outcome,
+    rename_repo_index,
+)
+from mira.models import WALKTHROUGH_MARKER, PRInfo
 from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
 from mira.platforms.command_policy import is_command_allowed
 from mira.platforms.fetch import make_fetcher
@@ -42,7 +49,8 @@ from mira.platforms.mentions import (
     strip_mentions,
 )
 from mira.platforms.webhook_skips import SkipCallback, SkipReason, noop_skip, skip_recorder
-from mira.providers import create_provider
+from mira.providers import GitHubProvider, create_provider
+from mira.review_outcome import ReviewOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +167,75 @@ def _record_pr_lifecycle(payload: dict[str, Any]) -> None:
         )
     except Exception as exc:
         logger.debug("PR lifecycle record failed: %s", exc)
+
+
+def _ignored_in_body(body: str, names: list[str]) -> bool:
+    return any(re.search(rf"@{re.escape(n)}[ \t]+ignore\b", body, re.IGNORECASE) for n in names)
+
+
+async def _repair_walkthrough(
+    payload: dict[str, Any], app_auth: GitHubAppAuth, bot_name: str, cfg: MiraConfig
+) -> None:
+    from mira.core.review_status import tracker
+
+    try:
+        owner = payload["repository"]["owner"]["login"]
+        repo = payload["repository"]["name"]
+        number = payload["pull_request"]["number"]
+        installation = payload.get("installation", {}).get("id")
+        if not (owner and repo and number and installation):
+            return
+        if any(
+            job.repo == f"{owner}/{repo}" and job.pr_number == number
+            for job in tracker.get_active()
+        ):
+            return
+        raw = await asyncio.to_thread(latest_github_outcome, owner, repo, number)
+        outcome = ReviewOutcome.from_json(raw)
+        if outcome is None:
+            return
+        metadata = json.loads(raw)
+        pending = metadata.get("pending_walkthrough")
+        if not isinstance(pending, dict):
+            return
+        comment_id = pending.get("comment_id")
+        digest = pending.get("sha256")
+        if (
+            type(comment_id) is not int
+            or comment_id <= 0
+            or not isinstance(digest, str)
+            or not re.fullmatch("[0-9a-f]{64}", digest)
+        ):
+            return
+        pr = payload["pull_request"]
+        sender = payload.get("sender", {}).get("login", "")
+        if (
+            author_filter_reason(sender, cfg.filter.allowed_authors, cfg.filter.blocked_authors)
+            or any(label.get("name") == PAUSE_LABEL for label in pr.get("labels", []))
+            or base_branch_is_filtered_for_repo(owner, repo, pr.get("base", {}).get("ref", ""), cfg)
+        ):
+            return
+        slug = await app_auth.get_bot_identity() or bot_name
+        if sender == f"{slug}[bot]" or _ignored_in_body(
+            pr.get("body") or "", mention_names(bot_name, slug)
+        ):
+            return
+        body = (
+            f"{WALKTHROUGH_MARKER}\n## Mira PR Walkthrough\n\n"
+            f"*Review finished, but the walkthrough could not be posted.*\n\n"
+            f"Review coverage: {outcome.coverage}. Findings: {outcome.delivered} delivered, "
+            f"{outcome.failed} failed, {outcome.unknown} unconfirmed."
+        )
+        provider = GitHubProvider(partial(app_auth.get_installation_token, installation))
+        if await provider.repair_walkthrough(
+            owner, repo, number, comment_id, f"{slug}[bot]", digest, body
+        ):
+            del metadata["pending_walkthrough"]
+            await asyncio.to_thread(
+                clear_pending_walkthrough, owner, repo, number, raw, json.dumps(metadata)
+            )
+    except Exception:
+        logger.warning("Failed to reconcile GitHub walkthrough", exc_info=True)
 
 
 async def handle_pr_review_meta(
@@ -481,6 +558,8 @@ async def dispatch_github_event(
     # PRs. Doesn't return; falls through to the review-trigger branches.
     if event == "pull_request" and payload.get("sender", {}).get("login", "") != f"{bot_name}[bot]":
         background_tasks.add_task(handle_pr_review_meta, payload, app_auth, bot_name)
+        if action == "edited" or (action == "synchronize" and not cfg.review.review_on_synchronize):
+            background_tasks.add_task(_repair_walkthrough, payload, app_auth, bot_name, cfg)
 
     # A human submitted a review — capture responsiveness + the review event.
     if event == "pull_request_review" and action == "submitted":
@@ -553,7 +632,7 @@ async def dispatch_github_event(
 
         names = mention_names(bot_name, await app_auth.get_bot_identity())
         pr_body = payload.get("pull_request", {}).get("body", "") or ""
-        if any(re.search(rf"@{re.escape(n)}[ \t]+ignore\b", pr_body, re.IGNORECASE) for n in names):
+        if _ignored_in_body(pr_body, names):
             logger.info("PR ignored via @%s ignore in description", bot_name)
             on_skip(SkipReason.IGNORE)
             return "ignored"
