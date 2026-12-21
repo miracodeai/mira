@@ -9,8 +9,10 @@ Prompt builders mark that point by putting :data:`CACHE_BOUNDARY` on its own
 line in a template and passing the rendered text through
 :func:`split_system_prompt`, which turns it into two system messages: the
 stable prefix first, the per-request remainder second. The sentinel never
-reaches a provider. Every backend accepts consecutive system messages, so the
-split is harmless where caching is off.
+reaches a provider. Where caching is off, :func:`join_split_system` sends the
+two parts as one system message again: some chat templates accept a system
+message only at the start (Qwen's, on vLLM, rejects the second with "System
+message must be at the beginning").
 
 :func:`apply_cache_control` then adds the breakpoints to a Chat Completions
 body when the active provider profile opts in (``"prompt_caching":
@@ -51,6 +53,28 @@ def split_system_prompt(rendered: str) -> list[dict]:
     if tail:
         messages.append({"role": "system", "content": tail})
     return messages
+
+
+def join_split_system(body: dict) -> None:
+    """Join the leading system messages of a Chat Completions ``body`` into one.
+
+    For requests that get no cache breakpoints: the split only serves caching,
+    and a second system message is refused by chat templates that accept one
+    only at the start. ``body["messages"]`` is replaced with a new list, so
+    caller-owned message dicts are never mutated.
+    """
+    messages = list(body.get("messages") or [])
+    lead = 0
+    while (
+        lead < len(messages)
+        and messages[lead].get("role") == "system"
+        and isinstance(messages[lead].get("content"), str)
+    ):
+        lead += 1
+    if lead < 2:
+        return
+    joined = "\n\n".join(m["content"] for m in messages[:lead])
+    body["messages"] = [{"role": "system", "content": joined}, *messages[lead:]]
 
 
 def caching_enabled(config: LLMConfig, profile: dict, model: str) -> bool:
