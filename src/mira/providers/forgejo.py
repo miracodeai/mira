@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import logging
 import re
 from collections.abc import AsyncGenerator
@@ -35,6 +36,41 @@ from mira.providers.base import CHECK_RUN_NAME, BaseProvider, CheckConclusion
 from mira.providers.formatting import format_comment_body, format_key_issues
 
 logger = logging.getLogger(__name__)
+
+# An incremental diff is built from one request per changed file and side; past
+# this many files, the engine's full-PR-diff fallback is the cheaper review.
+_COMPARE_FILE_LIMIT = 100
+_DELETED = {"deleted", "removed"}
+
+
+def _unified_file_diff(old_path: str, new_path: str, old: str, new: str, status: str) -> str:
+    """One file's ``git diff``-style section, for :func:`unidiff` to parse."""
+    added, deleted = status == "added", status in _DELETED
+    body = list(
+        difflib.unified_diff(
+            old.splitlines(keepends=True),
+            new.splitlines(keepends=True),
+            fromfile="/dev/null" if added else f"a/{old_path}",
+            tofile="/dev/null" if deleted else f"b/{new_path}",
+        )
+    )
+    if not body:
+        return ""
+    header = [f"diff --git a/{old_path} b/{new_path}\n"]
+    if added:
+        header.append("new file mode 100644\n")
+    elif deleted:
+        header.append("deleted file mode 100644\n")
+    elif old_path != new_path:
+        header += [f"rename from {old_path}\n", f"rename to {new_path}\n"]
+    lines = []
+    for line in body:
+        if line.endswith("\n"):
+            lines.append(line)
+        else:
+            lines.append(line + "\n\\ No newline at end of file\n")
+    return "".join(header + lines)
+
 
 # https://forgejo.example.com/owner/repo/pulls/123
 _PR_URL_PATTERN = re.compile(
@@ -213,23 +249,56 @@ class ForgejoProvider(BaseProvider):
             raise ProviderError(f"Failed to fetch PR diff: {e}") from e
 
     async def get_compare_diff(self, pr_info: PRInfo, base_sha: str, head_sha: str) -> str:
-        """Diff between two commits, for round 2+ incremental reviews."""
+        """Diff between two commits, for round 2+ incremental reviews.
+
+        Built from the API alone: the compare endpoint lists the changed files,
+        each is fetched at both commits, and the diff is computed here. The web
+        route's ``.diff`` takes only a browser session in Forgejo, so with a
+        token it redirects to the login page wherever sign-in is required to
+        browse. Any failure raises, and the engine reuses the full PR diff.
+        """
         if base_sha == head_sha or not base_sha or not head_sha:
             return ""
         url = (
-            f"{self._repo_owner(pr_info)}/compare/{quote(base_sha, safe='')}"
-            f"..."
-            f"{quote(head_sha, safe='')}.diff"
+            f"{self._repo(pr_info)}/compare/{quote(base_sha, safe='')}...{quote(head_sha, safe='')}"
         )
         try:
-            # Private repos can return 404 on the web route. Let the engine
-            # reuse the full PR diff instead of treating this as an empty push.
-            resp = await self._request("GET", url, headers={"Accept": "text/plain"}, ok=(200,))
-            return resp.text
+            resp = await self._request("GET", url, ok=(200,))
+            files = (resp.json() or {}).get("files") or []
+            if len(files) > _COMPARE_FILE_LIMIT:
+                raise ProviderError(
+                    f"compare {base_sha[:12]}...{head_sha[:12]} changes {len(files)} files, "
+                    f"over {_COMPARE_FILE_LIMIT}"
+                )
+            parts = []
+            for f in files:
+                new_path = f["filename"]
+                old_path = f.get("previous_filename") or new_path
+                status = f.get("status") or "modified"
+                old = "" if status == "added" else await self._raw_text(pr_info, old_path, base_sha)
+                new = (
+                    "" if status in _DELETED else await self._raw_text(pr_info, new_path, head_sha)
+                )
+                if old is None or new is None:
+                    continue  # binary: nothing to review line by line
+                parts.append(_unified_file_diff(old_path, new_path, old, new, status))
+            return "".join(parts)
         except ProviderError:
             raise
         except Exception as e:
             raise ProviderError(f"Failed to fetch compare diff: {e}") from e
+
+    async def _raw_text(self, pr_info: PRInfo, path: str, ref: str) -> str | None:
+        """A file's text at a ref through the API, or None when it is binary."""
+        url = f"{self._repo(pr_info)}/raw/{quote(path)}?ref={quote(ref, safe='')}"
+        resp = await self._request("GET", url, ok=(200,))
+        data = resp.content
+        if b"\0" in data:
+            return None
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
 
     async def get_file_content(self, pr_info: PRInfo, path: str, ref: str) -> str:
         """Raw file content at a ref — used to verify a thread's fix landed."""

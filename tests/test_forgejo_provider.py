@@ -11,17 +11,19 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from mira.core.diff_parser import parse_diff
 from mira.exceptions import ConfigError, ProviderError
-from mira.models import PRInfo
+from mira.models import FileChangeType, PRInfo
 from mira.platforms import profiles
 from mira.providers.forgejo import ForgejoProvider
 
 
 class _FakeResp:
-    def __init__(self, status=200, json_data=None):
+    def __init__(self, status=200, json_data=None, content=b""):
         self.status_code = status
         self._json = json_data
         self.text = ""
+        self.content = content
 
     def json(self):
         return self._json
@@ -59,35 +61,94 @@ def _compare_pr(subpath="") -> PRInfo:
     )
 
 
+_BASE_FILES = {
+    "app.py": b"def f():\n    return 1\n",
+    "old_name.py": b"x = 1\n",
+    "gone.txt": b"bye\n",
+    "logo.png": b"\x89PNG\r\n\x00\x00",
+}
+_HEAD_FILES = {
+    "app.py": b"def f():\n    return 2\n",
+    "new_name.py": b"x = 1\ny = 2",
+    "added.md": b"# Hi\n",
+    "logo.png": b"\x89PNG\r\n\x00\x01",
+}
+_COMPARE = {
+    "files": [
+        {"filename": "app.py", "status": "modified"},
+        {"filename": "new_name.py", "previous_filename": "old_name.py", "status": "renamed"},
+        {"filename": "added.md", "status": "added"},
+        {"filename": "gone.txt", "status": "deleted"},
+        {"filename": "logo.png", "status": "modified"},
+    ]
+}
+
+
+def _api_handler(api, requests, compare=_COMPARE):
+    def handler(method, url, **kw):
+        requests.append((method, url, kw["headers"]))
+        assert url.startswith(f"{api}/repos/alice/private-repo/"), url
+        rest = url[len(f"{api}/repos/alice/private-repo/") :]
+        if rest.startswith("compare/"):
+            assert rest == "compare/base...head"
+            return _FakeResp(json_data=compare)
+        path, _, ref = rest.removeprefix("raw/").partition("?ref=")
+        files = {"base": _BASE_FILES, "head": _HEAD_FILES}[ref]
+        if path not in files:
+            return _FakeResp(status=404)
+        return _FakeResp(content=files[path])
+
+    return handler
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("subpath", ["", "/forgejo"])
-async def test_compare_diff_sends_token_to_configured_instance(monkeypatch, subpath):
+async def test_compare_diff_is_built_from_the_api(monkeypatch, subpath):
+    # The web route's .diff takes only a browser session in Forgejo: with a
+    # token it redirects to the login page where sign-in is required.
     monkeypatch.setenv("MIRA_FORGEJO_API_URL", f"https://git.acme.test{subpath}/api/v1/")
     monkeypatch.delenv("MIRA_FORGEJO_BASE_URL", raising=False)
     monkeypatch.delenv("MIRA_PLATFORMS_JSON_PATH", raising=False)
     profiles._load.cache_clear()
+    api = f"https://git.acme.test{subpath}/api/v1"
     requests = []
-
-    def handler(method, url, **kw):
-        requests.append((method, url, kw["headers"]))
-        response = _FakeResp()
-        response.text = "diff --git a/file b/file"
-        return response
-
-    pr = _compare_pr(subpath)
     try:
-        with _patch(handler):
-            diff = await ForgejoProvider("dummy-token").get_compare_diff(pr, "base", "head")
-        assert diff == "diff --git a/file b/file"
-        assert requests == [
-            (
-                "GET",
-                f"https://git.acme.test{subpath}/alice/private-repo/compare/base...head.diff",
-                {"Authorization": "token dummy-token", "Accept": "text/plain"},
+        with _patch(_api_handler(api, requests)):
+            diff = await ForgejoProvider("dummy-token").get_compare_diff(
+                _compare_pr(subpath), "base", "head"
             )
-        ]
     finally:
         profiles._load.cache_clear()
+
+    assert all(url.startswith(f"{api}/") for _, url, _ in requests)
+    assert all(h["Authorization"] == "token dummy-token" for _, _, h in requests)
+    files = {f.path: f for f in parse_diff(diff).files}
+    assert set(files) == {"app.py", "new_name.py", "added.md", "gone.txt"}
+    assert files["app.py"].change_type == FileChangeType.MODIFIED
+    assert (files["app.py"].added_lines, files["app.py"].deleted_lines) == (1, 1)
+    assert files["new_name.py"].change_type == FileChangeType.RENAMED
+    assert files["new_name.py"].old_path == "old_name.py"
+    assert files["added.md"].change_type == FileChangeType.ADDED
+    assert files["gone.txt"].change_type == FileChangeType.DELETED
+    assert "\\ No newline at end of file" in diff
+
+
+@pytest.mark.asyncio
+async def test_compare_diff_raises_when_a_file_cannot_be_read():
+    compare = {"files": [{"filename": "missing.py", "status": "modified"}]}
+    api = "https://codeberg.org/api/v1"
+    with _patch(_api_handler(api, [], compare)), pytest.raises(ProviderError, match="404"):
+        await ForgejoProvider("tok").get_compare_diff(_compare_pr(), "base", "head")
+
+
+@pytest.mark.asyncio
+async def test_compare_diff_hands_large_pushes_to_the_full_diff():
+    compare = {"files": [{"filename": f"f{i}.py", "status": "modified"} for i in range(101)]}
+    with (
+        _patch(_api_handler("https://codeberg.org/api/v1", [], compare)),
+        pytest.raises(ProviderError, match="101 files"),
+    ):
+        await ForgejoProvider("tok").get_compare_diff(_compare_pr(), "base", "head")
 
 
 @pytest.mark.asyncio
