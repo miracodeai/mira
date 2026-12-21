@@ -19,7 +19,7 @@ from mira.llm.base import (
     OpenAICompatibleProvider,
     _strip_model_prefix,
 )
-from mira.llm.prompt_cache import apply_cache_control, caching_enabled
+from mira.llm.prompt_cache import apply_cache_control, caching_enabled, join_split_system
 from mira.llm.utils import _ensure_json_hint
 
 logger = logging.getLogger(__name__)
@@ -39,9 +39,16 @@ class LLMProvider(OpenAICompatibleProvider):
         return f"{self.config.base_url.rstrip('/')}/chat/completions"
 
     def _apply_prompt_caching(self, body: dict, *, conversation: bool = False) -> None:
-        """Add Anthropic cache breakpoints when this endpoint and model support them."""
+        """Add Anthropic cache breakpoints when this endpoint and model support them.
+
+        Otherwise send a split system prompt as one message: the split exists
+        only for the breakpoint, and some chat templates refuse a second system
+        message.
+        """
         if caching_enabled(self.config, self.profile, body["model"]):
             apply_cache_control(body, conversation=conversation)
+        else:
+            join_split_system(body)
 
     async def _call_llm(
         self,

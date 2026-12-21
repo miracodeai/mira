@@ -14,6 +14,7 @@ from mira.llm.prompt_cache import (
     CACHE_BOUNDARY,
     apply_cache_control,
     caching_enabled,
+    join_split_system,
     split_system_prompt,
 )
 from mira.llm.prompts.review import build_review_prompt, build_security_review_prompt
@@ -99,6 +100,43 @@ class TestApplyCacheControl:
         assert body["cache_control"] == {"type": "ephemeral"}
 
 
+class TestJoinSplitSystem:
+    def test_joins_the_leading_system_messages(self):
+        body = {"messages": copy.deepcopy(_SPLIT)}
+        join_split_system(body)
+        assert body["messages"] == [
+            {"role": "system", "content": "stable instructions\n\nper-PR context"},
+            {"role": "user", "content": "diff"},
+        ]
+
+    def test_one_system_message_is_left_alone(self):
+        messages = [{"role": "system", "content": "all"}, {"role": "user", "content": "diff"}]
+        body = {"messages": messages}
+        join_split_system(body)
+        assert body["messages"] is messages
+
+    def test_caller_messages_are_not_mutated(self):
+        messages = copy.deepcopy(_SPLIT)
+        join_split_system({"messages": messages})
+        assert messages == _SPLIT
+
+    def test_only_the_leading_run_is_joined(self):
+        messages = [*copy.deepcopy(_SPLIT), {"role": "system", "content": "later"}]
+        body = {"messages": messages}
+        join_split_system(body)
+        assert [m["role"] for m in body["messages"]] == ["system", "user", "system"]
+
+    def test_marked_content_is_not_joined(self):
+        # Content already turned into blocks belongs to the caching path.
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": "stable"}]},
+            {"role": "system", "content": "per-PR context"},
+        ]
+        body = {"messages": messages}
+        join_split_system(body)
+        assert body["messages"] is messages
+
+
 class TestReviewPromptsSplit:
     def test_review_prompt_puts_per_pr_content_after_boundary(self):
         messages = build_review_prompt(
@@ -178,7 +216,7 @@ class TestProviderSendsBreakpoints:
         assert body["cache_control"] == {"type": "ephemeral"}
 
     @pytest.mark.asyncio
-    async def test_non_anthropic_model_is_untouched(self):
+    async def test_non_anthropic_model_gets_one_system_message(self):
         provider = LLMProvider(LLMConfig(model="openai/gpt-6.1-sol"))
         payload = {"choices": [{"message": {"content": "done"}}]}
         with patch("mira.llm.provider.httpx.AsyncClient") as cls:
@@ -186,5 +224,8 @@ class TestProviderSendsBreakpoints:
             await provider.complete_agentic(list(_SPLIT), tools=[_TOOL])
             body = cls.return_value.post.call_args.kwargs["json"]
 
-        assert body["messages"] == _SPLIT
+        assert body["messages"] == [
+            {"role": "system", "content": "stable instructions\n\nper-PR context"},
+            {"role": "user", "content": "diff"},
+        ]
         assert "cache_control" not in body
