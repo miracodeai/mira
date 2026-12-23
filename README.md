@@ -195,6 +195,75 @@ Mira disables ensemble sampling for this provider. The mounted OAuth session is
 still a sensitive deployment credential: use a dedicated Codex account/session
 and isolate the Mira container from unrelated host files and services.
 
+## MCP for coding agents
+
+Mira offers the same tools over Streamable HTTP and local stdio. Both use your
+dashboard permissions. Keep credentials out of project files and use HTTPS for
+remote deployments.
+
+### Streamable HTTP on the main server
+
+The Docker image includes MCP. For a Python installation, install
+`pip install -e ".[serve,mcp]"` from the repository root. Add `--mcp read-only`
+to your existing `mira serve` command, or set `MIRA_MCP=read-only`. The endpoint
+is disabled by default. It runs at `/mcp` on the dashboard port.
+
+Send the value of a valid dashboard `mira_session` cookie as a bearer token.
+The HTTP endpoint ignores browser cookies. When the session expires or you log
+out, supply a fresh token. Reverse proxies should forward the original Host,
+scheme and Authorization header. Browser clients must use the same origin.
+
+For Codex, export the token as `MIRA_SESSION` in the client environment and add
+this to your user configuration, adjusting the URL for your deployment.
+
+```toml
+[mcp_servers.mira]
+url = "https://mira.example.com/mcp"
+bearer_token_env_var = "MIRA_SESSION"
+```
+
+### Local stdio
+
+Install `pip install -e ".[mcp]"` on the agent's machine. The `mira mcp` command
+calls the dashboard API directly and works when the HTTP MCP endpoint is off.
+Set `MIRA_SESSION` as above, or supply `MIRA_USERNAME` and `MIRA_PASSWORD` to
+log in at startup and log out on shutdown. For Codex, use this configuration
+instead of the HTTP entry, adjusting the URL and executable path.
+
+```toml
+[mcp_servers.mira]
+command = "mira"
+args = ["mcp", "--url", "http://127.0.0.1:8000"]
+env_vars = ["MIRA_SESSION"]
+```
+
+The URL defaults to the local address above and can also be set with `MIRA_URL`.
+
+### Tools and permissions
+
+Start read-only and try asking “Summarize pending learnings by repository and
+flag any that conflict with our current review settings.”
+
+| Tools | Scope |
+| --- | --- |
+| `list_learnings`, `get_learning` | Pending by default. Filter by approval status and inspect a rule by owner, repo and ID. |
+| `list_repositories`, `list_reviews` | Indexing status and recent review outcomes, finding counts and token usage. |
+| `get_settings`, `get_models` | Global filters and review overrides (admin), model choices and defaults. |
+
+To enable changes, set `MIRA_MCP=read-write` or `mira serve --mcp read-write`
+for HTTP. For stdio, append `"--allow-writes"` to `args`. These tools require a
+dashboard admin. Review proposed changes before approving tool calls.
+
+- `review_learning` approves, rejects, enables or disables one learning.
+- `create_learning` adds a learning written by hand to a repository, approved at once.
+  One added without admin rights waits for approval instead.
+- `update_settings` merges fields into global filter or review overrides. For example,
+  `{"section":"filter","changes":{"max_comments":3}}` sets the cap. Use `null` to
+  restore inheritance. Avoid simultaneous dashboard edits because Mira saves the
+  full overrides in one request.
+- `set_models` replaces **all** model settings and marks setup complete. Inspect
+  `get_models` first. Use empty model IDs and a null temperature to inherit defaults.
+
 ## Configuration
 
 `mira.yaml` (loaded via `--config`) holds deployment-wide defaults. Drop a `.mira.yaml` in any repo — or use the dashboard — to override per-repo; both deep-merge over `mira.yaml` for that repo only:
@@ -248,7 +317,7 @@ review:
 ```bash
 git clone https://github.com/miracodeai/mira.git
 cd mira
-pip install -e ".[dev,serve]"
+pip install -e ".[dev,serve,mcp]"
 
 # Run tests
 pytest tests/ -v

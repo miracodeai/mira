@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 from datetime import UTC
+from typing import Literal
 
 import click
 
@@ -124,6 +125,31 @@ def _format_json(result: ReviewResult) -> str:
 @click.version_option(version=__version__, prog_name="mira")
 def main() -> None:
     """Mira — AI-powered PR reviewer."""
+
+
+@main.command("mcp")
+@click.option(
+    "--url",
+    envvar="MIRA_URL",
+    default="http://127.0.0.1:8000",
+    show_default=True,
+    help="Dashboard base URL (MIRA_URL).",
+)
+@click.option(
+    "--allow-writes", is_flag=True, help="Expose learning moderation and settings changes."
+)
+def mcp_server(url: str, allow_writes: bool) -> None:
+    """Serve Mira tools over stdio using MIRA_SESSION or MIRA_USERNAME and MIRA_PASSWORD."""
+    try:
+        from mira.mcp_server import run
+    except ModuleNotFoundError as exc:
+        if exc.name != "mcp":
+            raise
+        raise click.ClickException(
+            "Install the MCP extra: pip install 'mira-reviewer[mcp]'"
+        ) from exc
+
+    run(url, allow_writes)
 
 
 @main.command()
@@ -368,6 +394,15 @@ def review(
     ),
 )
 @click.option("--verbose", is_flag=True, help="Enable verbose logging")
+@click.option(
+    "--mcp",
+    "mcp_mode",
+    envvar="MIRA_MCP",
+    type=click.Choice(["off", "read-only", "read-write"]),
+    default="off",
+    show_default=True,
+    help="Serve Streamable HTTP at /mcp (MIRA_MCP).",
+)
 def serve(
     host: str,
     port: int,
@@ -386,6 +421,7 @@ def serve(
     bot_name: str | None,
     config_path: str | None,
     verbose: bool,
+    mcp_mode: Literal["off", "read-only", "read-write"],
 ) -> None:
     """Run the Mira webhook server for GitHub, GitLab, Forgejo, and/or Bitbucket."""
     try:
@@ -399,7 +435,14 @@ def serve(
         from mira.platforms.github.auth import GitHubAppAuth
         from mira.platforms.gitlab.auth import GitLabTokenAuth
         from mira.platforms.server import create_app
+
+        if mcp_mode != "off":
+            import mira.platforms.mcp  # noqa: F401
     except ImportError as exc:
+        if getattr(exc, "name", None) == "mcp":
+            raise click.ClickException(
+                "Install with: pip install 'mira-reviewer[serve,mcp]'"
+            ) from exc
         raise click.ClickException(
             f"Missing dependency: {exc}. Install with: pip install mira-reviewer[serve]"
         ) from exc
@@ -498,6 +541,7 @@ def serve(
         forgejo_webhook_secret=forgejo_webhook_secret,
         bitbucket_auth=bitbucket_auth,
         bitbucket_webhook_secret=bitbucket_webhook_secret,
+        mcp_mode=mcp_mode,
     )
 
     platforms = ", ".join(
