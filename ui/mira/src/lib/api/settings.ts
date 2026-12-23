@@ -10,6 +10,9 @@ export const settingsApi = {
       indexing_temperature: IndexingTemperature
       indexing_temperature_source: "dashboard" | "config"
       config_indexing_temperature: IndexingTemperature
+      indexing_max_concurrent_requests: number
+      indexing_max_concurrent_requests_source: "dashboard" | "config"
+      config_indexing_max_concurrent_requests: number
       review_model: string
       security_model: string
       backend: string
@@ -50,7 +53,8 @@ export const settingsApi = {
     security_model: string,
     review_thinking_mode: string = "off",
     api_style: string = "chat",
-    indexing_temperature?: IndexingTemperature | null
+    indexing_temperature?: IndexingTemperature | null,
+    indexing_max_concurrent_requests?: number | null
   ) =>
     putJson<{ ok: boolean }>("/api/settings/models", {
       indexing_model,
@@ -59,6 +63,7 @@ export const settingsApi = {
       review_thinking_mode,
       api_style,
       indexing_temperature,
+      indexing_max_concurrent_requests,
     }),
 
   getCostEstimate: () =>

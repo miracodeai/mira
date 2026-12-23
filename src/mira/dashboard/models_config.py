@@ -34,6 +34,25 @@ def resolve_indexing_temperature(
     return config.indexing_temperature, "config"
 
 
+def resolve_indexing_max_concurrent_requests(
+    deployment_value: int, db_value: str | None
+) -> tuple[int, Literal["dashboard", "config"]]:
+    """Resolve the process-wide indexing request cap from the Models setting."""
+    if not db_value:
+        return deployment_value, "config"
+    try:
+        value = int(db_value, 10)
+    except ValueError:
+        value = 0
+    if 1 <= value <= 32:
+        return value, "dashboard"
+    logger.warning(
+        "Invalid saved indexing_max_concurrent_requests. Using deployment config. "
+        "Clear the override in Models settings."
+    )
+    return deployment_value, "config"
+
+
 MODEL_PRICING: dict[str, tuple[float, float]] = {
     model_id: registry.pricing(model_id) for model_id in registry.all_models()
 }

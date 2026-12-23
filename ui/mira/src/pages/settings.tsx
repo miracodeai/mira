@@ -70,6 +70,11 @@ export function SettingsPage() {
     useState<IndexingTemperature>(0)
   const [temperatureSource, setTemperatureSource] = useState("config")
   const [temperatureError, setTemperatureError] = useState("")
+  const [concurrencyMode, setConcurrencyMode] = useState("inherit")
+  const [concurrencyInput, setConcurrencyInput] = useState("")
+  const [configConcurrency, setConfigConcurrency] = useState(4)
+  const [concurrencySource, setConcurrencySource] = useState("config")
+  const [concurrencyError, setConcurrencyError] = useState("")
   const [modelsError, setModelsError] = useState("")
 
   const [effective, setEffective] = useState<{
@@ -127,6 +132,14 @@ export function SettingsPage() {
         setTemperatureInput(
           typeof temperature === "number" ? String(temperature) : ""
         )
+        setConfigConcurrency(m.config_indexing_max_concurrent_requests)
+        setConcurrencySource(m.indexing_max_concurrent_requests_source)
+        setConcurrencyMode(
+          m.indexing_max_concurrent_requests_source === "config"
+            ? "inherit"
+            : "custom"
+        )
+        setConcurrencyInput(String(m.indexing_max_concurrent_requests))
         setModelsError("")
         setModelsLoaded(true)
       })
@@ -165,7 +178,9 @@ export function SettingsPage() {
   const saveModels = async () => {
     if (!modelsLoaded) return
     let temperature: IndexingTemperature | null = null
+    let concurrency: number | null = null
     setTemperatureError("")
+    setConcurrencyError("")
     setModelsError("")
     if (httpBackend && temperatureMode === "custom") {
       const value = Number(temperatureInput)
@@ -177,6 +192,19 @@ export function SettingsPage() {
     } else if (temperatureMode === "omit") {
       temperature = "omit"
     }
+    if (concurrencyMode === "custom") {
+      const value = Number(concurrencyInput)
+      if (
+        !concurrencyInput.trim() ||
+        !Number.isInteger(value) ||
+        value < 1 ||
+        value > 32
+      ) {
+        setConcurrencyError("Enter a whole number from 1 to 32.")
+        return
+      }
+      concurrency = value
+    }
     setSavingModels(true)
     setModelsSaved(false)
     try {
@@ -186,11 +214,13 @@ export function SettingsPage() {
         securityModel,
         thinkingMode,
         apiStyle,
-        httpBackend ? temperature : undefined
+        httpBackend ? temperature : undefined,
+        concurrency
       )
       if (httpBackend) {
         setTemperatureSource(temperature === null ? "config" : "dashboard")
       }
+      setConcurrencySource(concurrency === null ? "config" : "dashboard")
       setModelsSaved(true)
       setTimeout(() => setModelsSaved(false), 2000)
     } catch (err) {
@@ -718,6 +748,71 @@ export function SettingsPage() {
                 Indexing temperature is managed by this backend.
               </p>
             ) : null}
+            <div className="space-y-2">
+              <label
+                className="text-sm font-medium"
+                htmlFor="indexing-max-concurrent-requests-mode"
+              >
+                Indexing request concurrency
+              </label>
+              <Select
+                value={concurrencyMode}
+                onValueChange={(mode) => {
+                  setConcurrencyMode(mode)
+                  setConcurrencyError("")
+                }}
+              >
+                <SelectTrigger id="indexing-max-concurrent-requests-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="inherit">
+                    Inherit deployment config
+                  </SelectItem>
+                  <SelectItem value="custom">Custom number</SelectItem>
+                </SelectContent>
+              </Select>
+              {concurrencyMode === "custom" && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="indexing-max-concurrent-requests-value"
+                    className="text-sm"
+                  >
+                    Custom indexing request concurrency
+                  </label>
+                  <Input
+                    id="indexing-max-concurrent-requests-value"
+                    type="number"
+                    min="1"
+                    max="32"
+                    step="1"
+                    value={concurrencyInput}
+                    onChange={(e) => setConcurrencyInput(e.target.value)}
+                    aria-invalid={!!concurrencyError}
+                    aria-describedby="indexing-max-concurrent-requests-error"
+                  />
+                </div>
+              )}
+              {concurrencyError && (
+                <p
+                  id="indexing-max-concurrent-requests-error"
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {concurrencyError}
+                </p>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Deployment config: {configConcurrency}. Saved source:{" "}
+                {concurrencySource === "config"
+                  ? "deployment config"
+                  : "dashboard"}
+                . Process-wide cap on indexing LLM requests. Applies to new
+                indexing runs; requests already in flight finish. A
+                repository's index.llm_concurrency can still enforce a lower
+                limit.
+              </p>
+            </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Review Model</label>
               <ModelCombobox
