@@ -147,6 +147,22 @@ def create_server(
             return await request("PATCH", f"{path}/active", json={"active": action == "enable"})
         return await request("POST", f"{path}/{action}")
 
+    @server.tool(annotations=_WRITE)
+    async def create_learning(
+        owner: str,
+        repo: str,
+        rule_text: Annotated[str, Field(min_length=1, pattern=r"\S")],
+        category: str = "other",
+    ) -> dict[str, Any]:
+        """Add a learning written by hand to one repository. An admin's is approved at once and
+        feeds its next reviews. Anyone else's waits as pending. Check list_learnings with
+        status=all first: duplicates are not detected."""
+        return await request(
+            "POST",
+            f"/api/learned-rules/{_repo_path(owner, repo)}",
+            json={"rule_text": rule_text.strip(), "category": category},
+        )
+
     settings_lock = asyncio.Lock()
 
     @server.tool(annotations=_WRITE)

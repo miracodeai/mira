@@ -255,6 +255,8 @@ for HTTP. For stdio, append `"--allow-writes"` to `args`. These tools require a
 dashboard admin. Review proposed changes before approving tool calls.
 
 - `review_learning` approves, rejects, enables or disables one learning.
+- `create_learning` adds a learning written by hand to a repository, approved at once.
+  One added without admin rights waits for approval instead.
 - `update_settings` merges fields into global filter or review overrides. For example,
   `{"section":"filter","changes":{"max_comments":3}}` sets the cap. Use `null` to
   restore inheritance. Avoid simultaneous dashboard edits because Mira saves the

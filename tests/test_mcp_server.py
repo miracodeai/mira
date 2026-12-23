@@ -84,6 +84,19 @@ async def test_review_learning(dashboard):
         assert (await session.call_tool("review_learning", missing)).isError
 
 
+async def test_create_learning(dashboard):
+    async with connect(create_server(dashboard, allow_writes=True)) as session:
+        args = {"owner": "acme", "repo": "web", "rule_text": " Use context managers "}
+        created = await session.call_tool("create_learning", args)
+        assert not created.isError
+        assert created.structuredContent["rule_text"] == "Use context managers"
+        assert created.structuredContent["status"] == "approved"
+        for bad in [{"repo": "typo"}, {"rule_text": " "}, {"owner": "a/.."}]:
+            assert (await session.call_tool("create_learning", args | bad)).isError
+        listed = await session.call_tool("list_learnings", {"status": "all"})
+        assert len(listed.structuredContent["result"]) == 1
+
+
 async def test_settings_are_filtered_and_merged(dashboard, monkeypatch):
     monkeypatch.setattr("mira.config._global_defaults", {"database": {"admin_password": "private"}})
     db = api._app_db
@@ -153,6 +166,7 @@ async def test_stdio_discovery():
         await session.initialize()
         tools = (await session.list_tools()).tools
         assert {t.name for t in tools if not t.annotations.readOnlyHint} == {
+            "create_learning",
             "review_learning",
             "set_models",
             "update_settings",
