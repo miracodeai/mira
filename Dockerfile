@@ -16,7 +16,7 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 WORKDIR /app
 COPY . /app
-RUN pip install --no-cache-dir "/app[serve,bedrock]"
+RUN pip install --no-cache-dir "/app[serve,bedrock,mcp]"
 
 # Codex CLI is bundled for the optional codex-cli backend. Keep the version
 # pinned above so image rebuilds do not silently change the review runtime.

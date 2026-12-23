@@ -56,6 +56,9 @@ serve = [
 bedrock = [
     "boto3>=1.35",
 ]
+mcp = [
+    "mcp>=1.26,<2",
+]
 
 [project.scripts]
 mira = "mira.cli:main"

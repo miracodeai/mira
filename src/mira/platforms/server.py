@@ -14,13 +14,14 @@ import logging
 import os
 import re
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Route
 
 from mira.platforms.github.auth import GitHubAppAuth
 from mira.platforms.github.webhook import (
@@ -51,6 +52,7 @@ def create_app(
     forgejo_webhook_secret: str | None = None,
     bitbucket_auth: Any = None,
     bitbucket_webhook_secret: str | None = None,
+    mcp_mode: Literal["off", "read-only", "read-write"] = "off",
 ) -> FastAPI:
     """Create the FastAPI app. GitHub (``app_auth`` + ``webhook_secret``) and
     GitLab (``gitlab_auth`` + ``gitlab_webhook_secret``) routes each activate
@@ -127,7 +129,8 @@ def create_app(
             )
         )
 
-        yield
+        async with mcp.server.session_manager.run() if mcp else nullcontext():
+            yield
         if backfill_task is not None and not backfill_task.done():
             backfill_task.cancel()
         if forgejo_auth is not None and not fj_task.done():
@@ -273,6 +276,14 @@ def create_app(
 
     register_dashboard(app)
 
+    mcp = None
+    if mcp_mode != "off":
+        from mira.platforms.mcp import MCPHttp
+
+        mcp = MCPHttp(app, allow_writes=mcp_mode == "read-write")
+        # Use an exact route so POST /mcp never redirects or falls through to the SPA.
+        app.router.routes.append(Route("/mcp", endpoint=mcp))
+
     # UI dist resolution order: env override → Docker image path → repo-local.
     ui_dist_env = os.environ.get("MIRA_UI_DIST")
     candidates: list[Path] = []
@@ -298,7 +309,7 @@ def create_app(
         @app.get("/{full_path:path}")
         async def spa_fallback(full_path: str) -> Response:
             # Don't let the SPA shell swallow misspelled API/webhook paths.
-            if full_path.startswith("api/") or full_path in {"webhook", "health"}:
+            if full_path.startswith("api/") or full_path in {"webhook", "health", "mcp"}:
                 raise HTTPException(status_code=404)
             file_path = (ui_dist / full_path).resolve()
             # Keep `..` traversal from escaping the dist dir into arbitrary files.
