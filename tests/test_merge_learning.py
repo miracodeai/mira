@@ -249,6 +249,38 @@ class TestSynthesizeFromHumanReviews:
         assert len(human_rules) == 2
 
     @pytest.mark.asyncio
+    async def test_new_rules_do_not_inherit_decisions(self, store):
+        for i in range(2):
+            _fb(store, signal="human_review", category="human_review", pr=i)
+        llm = AsyncMock()
+
+        async def synthesize(*rules):
+            llm.complete.return_value = json.dumps({"rules": [{"rule": r} for r in rules]})
+            return await synthesize_from_human_reviews(store, llm)
+
+        assert await synthesize("Approved", "Rejected", "Undecided") == 3
+        by_text = {r.rule_text: r for r in store.list_learned_rules()}
+        store.set_learned_rule_status(by_text["Approved"].id, "approved")
+        store.set_learned_rule_status(by_text["Rejected"].id, "rejected")
+
+        # Others in the same places, then the decided ones again
+        assert await synthesize("New 1", "New 2", "New 3") == 3
+        assert await synthesize("Rejected", "New 2", "Approved") == 1
+        prompt = llm.complete.call_args.kwargs["messages"][0]["content"]
+        assert "- [approved] Approved" in prompt
+        assert "- [rejected] Rejected" in prompt
+        assert "New 2" not in prompt
+        assert {(r.rule_text, r.status) for r in store.list_learned_rules()} == {
+            ("Approved", "approved"),
+            ("Rejected", "rejected"),
+            ("New 2", "pending"),
+        }
+
+        # A run that suggests nothing keeps what is pending
+        assert await synthesize() == 0
+        assert len(store.list_learned_rules(status="pending")) == 1
+
+    @pytest.mark.asyncio
     async def test_bad_json_returns_zero(self, store):
         for i in range(3):
             store.record_feedback(

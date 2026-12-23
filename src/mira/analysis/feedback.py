@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -141,6 +142,10 @@ async def synthesize_from_human_reviews(  # type: ignore[no-untyped-def]
     ``source_signal='human_pattern'``. Intended to run after each PR merge
     against the cheap indexing model.
 
+    Each run replaces the rules still pending from the last one. Those an admin
+    approved or rejected are left alone, and named in the prompt so that the
+    LLM does not suggest them again.
+
     Returns the number of rules upserted.
     """
     events = store.list_feedback(limit=500)
@@ -166,7 +171,8 @@ async def synthesize_from_human_reviews(  # type: ignore[no-untyped-def]
         lstrip_blocks=True,
     )
     template = env.get_template("synthesize_feedback.jinja2")
-    prompt = template.render(comments=comments, max_rules=_MAX_LLM_RULES)
+    decided = [r for r in store.list_learned_rules() if r.status != "pending"]
+    prompt = template.render(comments=comments, max_rules=_MAX_LLM_RULES, decided=decided)
 
     try:
         raw = await llm.complete(
@@ -188,8 +194,9 @@ async def synthesize_from_human_reviews(  # type: ignore[no-untyped-def]
     if not isinstance(rules, list):
         return 0
 
-    upserted = 0
-    for idx, item in enumerate(rules[:_MAX_LLM_RULES]):
+    decided_keys = {r.path_pattern for r in decided if r.source_signal == "human_pattern"}
+    suggested_keys = set()
+    for item in rules[:_MAX_LLM_RULES]:
         if not isinstance(item, dict):
             continue
         rule_text = str(item.get("rule") or "").strip()
@@ -199,14 +206,23 @@ async def synthesize_from_human_reviews(  # type: ignore[no-untyped-def]
         evidence = int(item.get("evidence_count") or 0)
         if rationale:
             rule_text = f"{rule_text} ({rationale})"
-        # Use a synthetic unique path_pattern per rule so upsert keys don't collide.
+        # Keyed by its text, not its rank: another rule at the same rank must
+        # not inherit the approval or rejection of this one.
+        key = f"__llm_pattern_{hashlib.sha256(rule_text.encode()).hexdigest()[:16]}__"
+        if key in decided_keys:
+            continue
         store.upsert_learned_rule(
             rule_text=rule_text,
             source_signal="human_pattern",
             category="human_review",
-            path_pattern=f"__llm_pattern_{idx}__",
+            path_pattern=key,
             sample_count=max(evidence, len(comments)),
         )
-        upserted += 1
+        suggested_keys.add(key)
 
-    return upserted
+    if suggested_keys:
+        for rule in store.list_learned_rules(status="pending"):
+            if rule.source_signal == "human_pattern" and rule.path_pattern not in suggested_keys:
+                store.delete_learned_rule(rule.id)
+
+    return len(suggested_keys)
