@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from mira.config import LLMConfig
-from mira.exceptions import LLMError, NonRetriableLLMError
+from mira.exceptions import LLMError, NonRetriableLLMError, StructuredOutputError, failure_code
 from mira.llm import create_llm
 from mira.llm.provider import LLMProvider
 from mira.llm.utils import _JSON_HINT
@@ -909,6 +909,30 @@ class TestToolChoiceFallback:
         assert result == '{"comments": []}'
         assert n_posts == 2  # forced 400'd, then the auto retry
         assert "deepseek/deepseek-v4-pro" in provider._no_forced_tool_choice
+
+    @pytest.mark.parametrize(
+        ("finish", "content", "code"),
+        [
+            ("length", "SECRET text", "output_token_limit"),
+            ("stop", "SECRET text", "missing_tool_call"),
+            ("stop", "", "empty_response"),
+            ("content_filter", "", "content_filtered"),
+        ],
+    )
+    async def test_forced_submission_diagnostics(self, finish, content, code):
+        provider = LLMProvider(LLMConfig(model="local"))
+        rejected = _mock_httpx_response({"error": "unsupported tool_choice"}, status_code=400)
+        data = _make_response_json(content)
+        data["choices"][0]["finish_reason"] = finish
+        with patch("mira.llm.provider.httpx.AsyncClient") as cls:
+            cls.return_value = self._client([rejected, _mock_httpx_response(data)])
+            with pytest.raises(StructuredOutputError) as error:
+                await provider.complete_with_tools(
+                    [{"role": "user", "content": "review"}],
+                    tools=[self._TOOL],
+                    force_tool="submit_review",
+                )
+        assert failure_code(error.value) == "auto_choice:" + code
 
     @pytest.mark.asyncio
     async def test_remembered_model_skips_forced_attempt(self):

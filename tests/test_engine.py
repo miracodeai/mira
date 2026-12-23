@@ -1628,6 +1628,9 @@ class TestThreadResolution:
         llm.review = AsyncMock(return_value=sample_llm_response_text)
         llm.complete_agentic = AsyncMock(return_value={"content": "", "tool_calls": []})
 
+        # With no agentic tool calls the engine forces submit_review.
+        llm.complete_with_tools = AsyncMock(return_value=sample_llm_response_text)
+
         config = MiraConfig()
         config.review.auto_resolve_conversations = False
         engine = ReviewEngine(

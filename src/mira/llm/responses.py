@@ -349,6 +349,9 @@ class ResponsesProvider(OpenAICompatibleProvider):
                 "structured_output",
                 model=api_model,
                 tool=force_tool,
+                stop_reason=(data.get("incomplete_details") or {}).get("reason"),
+                wrong_tool=any(item.get("type") == "function_call" for item in output),
+                auto_choice=body["tool_choice"] == "auto",
                 excerpt=excerpt or "(empty response)",
             )
 

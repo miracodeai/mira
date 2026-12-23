@@ -404,6 +404,7 @@ class BedrockProvider:
                     "structured_output",
                     model=model,
                     tool=force_tool,
+                    stop_reason=response.get("stopReason"),
                     excerpt=excerpt or "(empty response)",
                 )
             if index + 1 < len(models):

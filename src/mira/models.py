@@ -199,6 +199,7 @@ class ChunkFailure:
     reason: str = ""
     hops: int | None = None
     excerpt: str = ""
+    diagnostics: list[str] = field(default_factory=list)
 
 
 @dataclass
