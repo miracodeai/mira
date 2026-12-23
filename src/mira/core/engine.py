@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from mira.llm.base import LLMProviderProtocol
 
 from mira.analysis.severity import classify_severity
-from mira.config import MiraConfig
+from mira.config import LLMConfig, MiraConfig
 from mira.core.chunker import chunk_files
 from mira.core.context import expand_context
 from mira.core.diff_parser import parse_diff
@@ -43,6 +43,7 @@ from mira.exceptions import (
     ResponseParseError,
     ReviewDeliveryError,
     StructuredOutputError,
+    failure_code,
 )
 from mira.index.context import SourceFetcher, build_code_context
 from mira.index.manifests import _is_lockfile_path, is_manifest
@@ -79,6 +80,7 @@ from mira.models import (
     build_review_stats,
 )
 from mira.providers.base import BaseProvider, CheckConclusion
+from mira.review_logs import stored_outcome
 from mira.review_outcome import DeliveryReceipt, DeliveryStatus, ReviewOutcome
 from mira.security.secrets_scan import scan_secrets
 
@@ -1467,6 +1469,9 @@ class ReviewEngine:
             categories = ",".join(sorted({c.category for c in result.comments if c.category}))
             duration = int((_time.monotonic() - _review_start) * 1000)
             reviewed_paths_json = _json.dumps(result.reviewed_paths or [])
+            model_config = getattr(self.llm, "config", None)
+            if not isinstance(model_config, LLMConfig):
+                model_config = self.config.llm
             review_event = store.record_review(
                 pr_number=pr_info.number,
                 pr_title=pr_info.title,
@@ -1483,7 +1488,7 @@ class ReviewEngine:
                 author=pr_info.author,
                 author_avatar_url=pr_info.author_avatar_url,
                 reviewed_paths=reviewed_paths_json,
-                outcome_json=result.outcome.to_json(),
+                outcome_json=stored_outcome(result.outcome, result, model_config),
             )
             # Persist retained findings, including intended comments whose delivery
             # failed or is unconfirmed; the event outcome carries the receipt.
@@ -1979,6 +1984,7 @@ class ReviewEngine:
             *,
             hops: int | None = None,
             excerpt: str = "",
+            diagnostics: list[str] | None = None,
         ) -> ChunkFailure:
             failure = ChunkFailure(
                 chunk_index=idx,
@@ -1986,6 +1992,7 @@ class ReviewEngine:
                 reason=reason,
                 hops=hops,
                 excerpt=_response_excerpt(excerpt),
+                diagnostics=diagnostics or [],
             )
             audit.append(
                 {
@@ -2004,6 +2011,7 @@ class ReviewEngine:
             chunk: ReviewChunk,
         ) -> _ChunkOutcome:
             raw_response = ""
+            diagnostics: list[str] = []
             hops: int | None = None
             async with semaphore:
                 logger.info(
@@ -2081,6 +2089,7 @@ class ReviewEngine:
                         else:
                             raw_response = loop_result.raw_arguments
                             hops = loop_result.hops or None
+                            diagnostics = getattr(loop_result, "diagnostics", [])
                             audit.append(
                                 {
                                     "stage": "agentic",
@@ -2113,6 +2122,7 @@ class ReviewEngine:
                                 chunk,
                                 "structured output failed",
                                 hops=hops,
+                                diagnostics=diagnostics or ["empty_response"],
                             )
                         )
 
@@ -2133,6 +2143,7 @@ class ReviewEngine:
                                 chunk,
                                 "response parse error",
                                 hops=hops,
+                                diagnostics=[*diagnostics, "parse_error"],
                                 excerpt=raw_response,
                             )
                         )
@@ -2206,6 +2217,7 @@ class ReviewEngine:
                             chunk,
                             "structured output failed",
                             hops=hops,
+                            diagnostics=[failure_code(exc)],
                             excerpt=str(exc),
                         )
                     )
@@ -2222,6 +2234,7 @@ class ReviewEngine:
                             chunk,
                             f"review failed ({type(exc).__name__})",
                             hops=hops,
+                            diagnostics=[failure_code(exc)],
                             excerpt=raw_response or str(exc),
                         )
                     )

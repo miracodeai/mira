@@ -260,6 +260,9 @@ class LLMProvider(OpenAICompatibleProvider):
                 "structured_output",
                 model=api_model,
                 tool=force_tool,
+                stop_reason=choice.get("finish_reason"),
+                wrong_tool=bool(tool_calls),
+                auto_choice=body["tool_choice"] == "auto",
                 excerpt=excerpt or "(empty response)",
             )
 

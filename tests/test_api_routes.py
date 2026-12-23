@@ -76,6 +76,7 @@ EXPECTED_ROUTES = {
     ("/api/repos/{owner:path}/{repo}/learned-rules", "GET"),
     ("/api/repos/{owner:path}/{repo}/packages", "GET"),
     ("/api/repos/{owner:path}/{repo}/reviews", "GET"),
+    ("/api/repos/{owner:path}/{repo}/review-logs", "GET"),
     ("/api/repos/{owner:path}/{repo}/rules", "GET"),
     ("/api/repos/{owner:path}/{repo}/rules", "POST"),
     ("/api/repos/{owner:path}/{repo}/rules/{rule_id}", "DELETE"),

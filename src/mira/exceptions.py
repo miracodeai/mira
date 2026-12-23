@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import httpx
+
 if TYPE_CHECKING:
     from mira.models import ReviewResult
 
@@ -46,6 +48,8 @@ class LLMError(MiraError):
 
     def __init__(self, code: str, **kwargs: object) -> None:
         self._code = code
+        status = kwargs.get("status")
+        self.diagnostic = f"http_{status}" if code == "api_error" and type(status) is int else code
         self._full, self._safe = get_error_message(code, **kwargs)
         super().__init__(self._full)
 
@@ -72,6 +76,45 @@ class StructuredOutputError(LLMError):
     another attempt must change the conversation (a corrective instruction) or
     try the configured fallback model.
     """
+
+    def __init__(
+        self,
+        code: str,
+        *,
+        stop_reason: object = None,
+        auto_choice: bool = False,
+        wrong_tool: bool = False,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(code, **kwargs)
+        # Only fixed labels may leave the provider. Never use provider text as a log field.
+        if stop_reason in ("length", "max_tokens", "max_output_tokens"):
+            reason = "output_token_limit"
+        elif stop_reason in ("content_filter", "content_filtered", "guardrail_intervened"):
+            reason = "content_filtered"
+        elif wrong_tool:
+            reason = "wrong_tool"
+        elif kwargs.get("excerpt") == "(empty response)":
+            reason = "empty_response"
+        else:
+            reason = "missing_tool_call"
+        self.diagnostic = f"auto_choice:{reason}" if auto_choice else reason
+
+
+def failure_code(exc: Exception) -> str:
+    """Summarize provider failures without storing exception messages or response text."""
+    if isinstance(exc, LLMError):
+        cause = exc.__cause__
+        if isinstance(exc, StructuredOutputError) and isinstance(cause, LLMError):
+            return "fallback:" + cause.diagnostic
+        if isinstance(cause, LLMError):
+            return exc.code + ":" + cause.diagnostic
+        if isinstance(cause, (httpx.TimeoutException, TimeoutError)):
+            return exc.code + ":timeout"
+        return exc.diagnostic
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout"
+    return "unexpected_error"
 
 
 class ResponseParseError(MiraError):

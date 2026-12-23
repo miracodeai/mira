@@ -341,6 +341,11 @@ async def test_incomplete_computation_is_not_clean_even_with_no_delivery_needed(
 
     assert result.outcome is not None
     assert result.outcome.coverage == "failed"
+    with closing(IndexStore.open("acme", "app")) as store:
+        raw = store.list_review_events_for_pr(1)[0].outcome_json
+    assert "Synthetic model failure" not in raw
+    assert json.loads(raw)["diagnostics"]["failures"][0]["diagnostics"] == ["unexpected_error"]
+    assert "diagnostics" not in result.outcome.to_json()
     assert result.outcome.retained == 0
     provider.post_review.assert_not_awaited()
     assert provider.finish_check_run.call_args.args[2] == "failure"

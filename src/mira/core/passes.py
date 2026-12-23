@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from mira.analysis.severity import mentions_security
 from mira.config import load_config
 from mira.dashboard.models_config import llm_config_for
-from mira.exceptions import ResponseParseError, StructuredOutputError
+from mira.exceptions import ResponseParseError, StructuredOutputError, failure_code
 from mira.llm import create_llm
 from mira.llm.base import LLMProviderProtocol
 from mira.llm.prompts.operator import with_operator_instructions
@@ -50,6 +50,7 @@ class AgenticLoopResult:
     tool_calls: list[dict] = field(default_factory=list)
     last_content: str = ""
     error: str | None = None
+    diagnostics: list[str] = field(default_factory=list)
 
 
 class PassResult(list):
@@ -90,6 +91,7 @@ async def _force_submit_review(
     tools: list[dict],
     *,
     hit_hop_cap: bool,
+    diagnostics: list[str],
 ) -> tuple[str, str | None]:
     """Force ``submit_review`` on an existing conversation, retrying prose once."""
     instruction = (
@@ -105,9 +107,11 @@ async def _force_submit_review(
                 force_tool="submit_review",
             )
         except StructuredOutputError as exc:
+            diagnostics.append(f"submit_{attempt + 1}:{failure_code(exc)}")
             logger.debug("Forced submit_review returned prose: %s", exc)
             last_error = f"structured output failed: {_response_excerpt(str(exc))}"
         except Exception as exc:
+            diagnostics.append(f"submit_{attempt + 1}:{failure_code(exc)}")
             logger.warning("Forced submit_review call failed: %s", exc)
             return "", f"{type(exc).__name__}: {_response_excerpt(str(exc))}"
         else:
@@ -116,6 +120,8 @@ async def _force_submit_review(
             parsed = loads_lenient(raw) if raw else None
             if isinstance(parsed, dict):
                 return raw, None
+            reason = "invalid_json_object" if raw else "empty_response"
+            diagnostics.append(f"submit_{attempt + 1}:{reason}")
             last_error = (
                 "structured output failed: response was not a tool-call JSON object"
                 if raw
@@ -309,7 +315,10 @@ async def _force_and_finish(
 ) -> AgenticLoopResult:
     """Force the submission over the transcript, record it, then run the second look."""
     logger.info("Agentic loop forcing submit_review (%s) after %d messages", why, len(convo))
-    raw, error = await _force_submit_review(llm, convo, tools, hit_hop_cap=hit_hop_cap)
+    diagnostics = [why]
+    raw, error = await _force_submit_review(
+        llm, convo, tools, hit_hop_cap=hit_hop_cap, diagnostics=diagnostics
+    )
     if raw:
         convo.append({"role": "assistant", "content": "Submitted review:\n" + raw})
         raw = await _finish_submission(llm, convo, raw, executor, second_look)
@@ -321,6 +330,7 @@ async def _force_and_finish(
         tool_calls=calls_made,
         last_content=last_content,
         error=error,
+        diagnostics=diagnostics,
     )
 
 
@@ -375,6 +385,7 @@ async def agentic_review_loop(
                     tool_calls=calls_made,
                     last_content=last_content,
                     error=error,
+                    diagnostics=[f"hop_failed:{failure_code(exc)}"],
                 )
             # Evidence already gathered is worth a submission.
             return await _force_and_finish(
@@ -387,7 +398,7 @@ async def agentic_review_loop(
                 hit_hop_cap=False,
                 calls_made=calls_made,
                 last_content=last_content,
-                why="hop failed",
+                why=f"hop_failed:{failure_code(exc)}",
             )
 
         tool_calls = msg.get("tool_calls") or []
@@ -427,7 +438,7 @@ async def agentic_review_loop(
                 hit_hop_cap=False,
                 calls_made=calls_made,
                 last_content=last_content,
-                why="no tool call",
+                why="no_tool_call",
             )
 
         assistant_message = {
@@ -500,7 +511,7 @@ async def agentic_review_loop(
         hit_hop_cap=True,
         calls_made=calls_made,
         last_content=last_content,
-        why="hop cap",
+        why="hop_cap",
     )
 
 

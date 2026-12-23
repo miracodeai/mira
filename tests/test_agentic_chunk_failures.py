@@ -324,6 +324,11 @@ async def test_one_failed_chunk_marks_review_incomplete(monkeypatch, tmp_path):
 
     assert len(result.failed_chunks) == 1
     assert result.failed_chunks[0].paths == ["src/bad.py"]
+    assert result.failed_chunks[0].diagnostics == [
+        "hop_cap",
+        "submit_1:missing_tool_call",
+        "submit_2:missing_tool_call",
+    ]
     assert result.failed_paths == ["src/bad.py"]
     assert "src/good.py" in result.reviewed_paths
     assert "src/bad.py" not in result.reviewed_paths

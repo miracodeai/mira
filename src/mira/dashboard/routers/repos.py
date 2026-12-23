@@ -7,9 +7,9 @@ import json
 import os
 from contextlib import nullcontext
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi import Response as FastAPIResponse
 
 from mira.dashboard import api as _api
@@ -39,6 +39,8 @@ from mira.dashboard.api import (
     router,
 )
 from mira.index.store import IndexingSuperseded, IndexStore, PackageManifestRow
+from mira.review_logs import ReviewLog, read_diagnostics
+from mira.review_outcome import ReviewOutcome
 
 
 def _parse_base_branch_policy(raw: str) -> RepoBaseBranchPolicy | None:
@@ -610,6 +612,42 @@ async def cancel_index(owner: str, repo: str, request: Request) -> dict:
     if tracker.request_cancel(full_name):
         return {"status": "cancelling"}
     return {"status": "not_indexing"}
+
+
+@router.get("/api/repos/{owner:path}/{repo}/review-logs")
+def list_review_logs(
+    owner: str,
+    repo: str,
+    request: Request,
+    pr_number: Annotated[int | None, Query(gt=0)] = None,
+    failures_only: bool = True,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+) -> list[ReviewLog]:
+    """Newest matching review events from the last 200 runs or one PR's history."""
+    _require_admin(request)
+    with _open_store(owner, repo) as store:
+        events = (
+            store.list_review_events_for_pr(pr_number)
+            if pr_number is not None
+            else store.list_review_events(limit=200)
+        )
+    logs = []
+    for event in events:
+        entry = ReviewLog(
+            review_id=event.id,
+            pr_number=event.pr_number,
+            created_at=event.created_at,
+            duration_ms=event.duration_ms,
+            tokens_used=event.tokens_used,
+            outcome=ReviewOutcome.from_json(event.outcome_json),
+            diagnostics=read_diagnostics(event.outcome_json),
+        )
+        if failures_only and not entry.has_failure:
+            continue
+        logs.append(entry)
+        if len(logs) >= limit:
+            break
+    return logs
 
 
 @router.get("/api/repos/{owner:path}/{repo}/reviews", response_model=list[ReviewEventModel])
