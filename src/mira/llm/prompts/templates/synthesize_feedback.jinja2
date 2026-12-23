@@ -21,6 +21,16 @@ Guidelines:
 - `evidence_count` is the number of distinct comments that support the rule.
 - If no meaningful patterns emerge, return `{"rules": []}`.
 
+{% if decided %}
+## Rules the team already decided on
+
+Do not suggest these again, nor rephrase them, whether approved or rejected.
+
+{% for r in decided %}
+- [{{ r.status }}] {{ r.rule_text }}
+{% endfor %}
+
+{% endif %}
 ## Human review comments to analyse
 
 {% for c in comments %}

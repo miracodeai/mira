@@ -28,6 +28,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A re-review's walkthrough describes the whole pull request, not just the latest push.** From the second review on, Mira reviews only the commits pushed since the last review and rewrites the walkthrough comment in place, and that comment came back describing the push alone: on a 25-file PR the second review left a summary of the 5-file fix, a fresh 5/5 and "5 files reviewed", as if 20 files had been skipped (miracodeai/mira#434). The walkthrough's summary, diagram and PR-description block are now built from the whole PR diff on every round (the walkthrough prompt carries only file metadata, so this costs little), while inline findings stay on the latest push. The confidence score is the verdict on the PR as it stands: an unresolved blocker from an earlier review holds it at 2, unresolved warnings count together with new ones, and a push with nothing new to say scores at most 4 while an earlier warning is still open. Still-open threads are listed under the key files to review, and the footer and check-run details read "25 files in PR · 5 reviewed in this push · 1 new comment · 2 unresolved threads". The unresolved-thread count now comes from the bot's own threads, so it also shows when automatic thread resolution is off. A first review is unchanged.
 
+### Fixed
+
+- **A learning no longer inherits the decision taken on another.** Learnings drawn from review comments were stored by their rank in the answer of the model, so the next merge could put a new text under one an admin had approved, already in force, or drop it for good under a rejected one. Each is now stored by its own text. A run replaces only the learnings still pending, and the ones already decided on are named in the prompt so that they are not suggested again.
+
 ## [0.11.1] — 2026-11-09
 ### Added
 
