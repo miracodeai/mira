@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from mira.config import LLMConfig
+from mira.config import LLMConfig, MiraConfig
 from mira.dashboard.api import ModelsUpdate
 from mira.dashboard.db import AppDatabase
 from mira.dashboard.models_config import llm_config_for
@@ -246,6 +249,112 @@ class TestIndexingTemperatureSettings:
         assert response.get("indexing_temperature_source") == "dashboard"
 
 
+class TestIndexingRequestConcurrencySettings:
+    @pytest.mark.asyncio
+    async def test_save_custom_value_round_trips_with_dashboard_source(
+        self, in_memory_db, no_catalog_fetch, models_http_app, monkeypatch
+    ):
+        import httpx
+
+        monkeypatch.setattr(
+            "mira.config.load_config",
+            lambda *a, **kw: MiraConfig(index={"max_concurrent_requests": 7}),
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=models_http_app), base_url="http://test.invalid"
+        ) as client:
+            response = await client.put(
+                "/api/settings/models",
+                json={
+                    "indexing_model": "",
+                    "review_model": "",
+                    "indexing_max_concurrent_requests": 2,
+                },
+            )
+            assert response.status_code == 200
+            assert in_memory_db.get_setting("indexing_max_concurrent_requests") == "2"
+            resolved = (await client.get("/api/settings/models")).json()
+        assert resolved["indexing_max_concurrent_requests"] == 2
+        assert resolved["indexing_max_concurrent_requests_source"] == "dashboard"
+        assert resolved["config_indexing_max_concurrent_requests"] == 7
+
+    @pytest.mark.asyncio
+    async def test_explicit_null_clears_to_deployment_config(
+        self, in_memory_db, no_catalog_fetch, models_http_app, monkeypatch
+    ):
+        import httpx
+
+        monkeypatch.setattr(
+            "mira.config.load_config",
+            lambda *a, **kw: MiraConfig(index={"max_concurrent_requests": 7}),
+        )
+        in_memory_db.set_setting("indexing_max_concurrent_requests", "2")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=models_http_app), base_url="http://test.invalid"
+        ) as client:
+            response = await client.put(
+                "/api/settings/models",
+                json={
+                    "indexing_model": "",
+                    "review_model": "",
+                    "indexing_max_concurrent_requests": None,
+                },
+            )
+            assert response.status_code == 200
+            assert in_memory_db.get_setting("indexing_max_concurrent_requests") == ""
+            resolved = (await client.get("/api/settings/models")).json()
+        assert resolved["indexing_max_concurrent_requests"] == 7
+        assert resolved["indexing_max_concurrent_requests_source"] == "config"
+        assert resolved["config_indexing_max_concurrent_requests"] == 7
+
+    def test_missing_field_preserves_saved_value(self, in_memory_db):
+        in_memory_db.set_setting("indexing_max_concurrent_requests", "2")
+        set_models(ModelsUpdate(indexing_model="", review_model=""), _admin_req())
+        assert in_memory_db.get_setting("indexing_max_concurrent_requests") == "2"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", [0, 33])
+    async def test_out_of_range_rejected_before_any_writes(
+        self, in_memory_db, models_http_app, value
+    ):
+        import httpx
+
+        in_memory_db.set_setting("indexing_model", "original")
+        in_memory_db.set_setting("indexing_max_concurrent_requests", "2")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=models_http_app), base_url="http://test.invalid"
+        ) as client:
+            response = await client.put(
+                "/api/settings/models",
+                json={
+                    "indexing_model": "changed",
+                    "review_model": "",
+                    "indexing_max_concurrent_requests": value,
+                },
+            )
+        assert response.status_code == 422
+        assert in_memory_db.get_setting("indexing_model") == "original"
+        assert in_memory_db.get_setting("indexing_max_concurrent_requests") == "2"
+
+    def test_non_admin_cannot_change_request_concurrency(self, in_memory_db):
+        from fastapi import HTTPException
+
+        in_memory_db.set_setting("indexing_max_concurrent_requests", "3")
+        request = _admin_req()
+        request.state.user.is_admin = False
+        with pytest.raises(HTTPException) as exc:
+            set_models(
+                ModelsUpdate(
+                    indexing_model="",
+                    review_model="",
+                    indexing_max_concurrent_requests=2,
+                ),
+                request,
+            )
+        assert exc.value.status_code == 403
+        assert in_memory_db.get_setting("indexing_max_concurrent_requests") == "3"
+
+
 @pytest.fixture
 def no_catalog_fetch(monkeypatch: pytest.MonkeyPatch):
     """Keep get_models off the network and hermetic — default config,
@@ -282,3 +391,229 @@ class TestGetModelsSource:
         assert resp.indexing_source == "config"
         assert resp.review_model == resp.config_review_model
         assert resp.backend == "openrouter"
+
+
+class _FakeInitialIndexDb:
+    def __init__(self, records):
+        self.records = records
+        self.status_updates = []
+
+    def list_repos(self):
+        return self.records
+
+    def set_repo_status(self, owner, repo, status, **kwargs):
+        self.status_updates.append(
+            {
+                "owner": owner,
+                "repo": repo,
+                "status": status,
+                "error": kwargs.get("error"),
+                "platform": kwargs.get("platform"),
+            }
+        )
+
+    def get_setting(self, key):
+        return None
+
+
+class _FakeInitialStore:
+    def __init__(self):
+        self.closed = False
+
+    def claim_index_run(self):
+        return "run"
+
+    def index_write(self, run):
+        return nullcontext()
+
+    def all_paths(self):
+        return ["README.md"]
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeInitialTracker:
+    def __init__(self):
+        self.started = []
+
+    def start(self, full_name):
+        self.started.append(full_name)
+        return "job"
+
+    def complete(self, full_name, count, *, expected=None):
+        pass
+
+    def fail(self, full_name, reason, *, expected=None):
+        pass
+
+    def discard(self, job):
+        pass
+
+
+def _stub_initial_indexing_runtime(monkeypatch, records):
+    from mira.dashboard import api
+
+    fake_db = _FakeInitialIndexDb(records)
+    monkeypatch.setattr(api, "_app_db", fake_db)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setattr(
+        "mira.platforms.fetch.make_fetcher",
+        lambda platform, token: SimpleNamespace(platform=platform),
+    )
+    stores = []
+
+    def fake_open(owner, repo, platform="github", allow_fallback=False):
+        store = _FakeInitialStore()
+        stores.append(store)
+        return store
+
+    monkeypatch.setattr(api.IndexStore, "open", staticmethod(fake_open))
+    tracker = _FakeInitialTracker()
+    monkeypatch.setattr("mira.index.status.tracker", tracker)
+    monkeypatch.setattr("mira.outbound_webhooks.dispatch_event", AsyncMock())
+    return fake_db, tracker, stores
+
+
+def _pending_repo(owner: str, repo: str):
+    return SimpleNamespace(
+        owner=owner,
+        repo=repo,
+        platform="github",
+        index_mode="full",
+        status="pending",
+    )
+
+
+class TestInitialIndexingConfigReload:
+    @pytest.mark.asyncio
+    async def test_reloads_config_and_llm_for_each_repository(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from mira.dashboard import api
+
+        fake_db, tracker, stores = _stub_initial_indexing_runtime(
+            monkeypatch, [_pending_repo("acme", "one"), _pending_repo("acme", "two")]
+        )
+        state = {"max_concurrent_requests": 2, "indexing_model": "model-one"}
+        load_calls = []
+
+        def fake_load_config(*args, **kwargs):
+            load_calls.append((args, kwargs))
+            return MiraConfig(
+                index={"max_concurrent_requests": state["max_concurrent_requests"]},
+                llm={"indexing_model": state["indexing_model"]},
+            )
+
+        monkeypatch.setattr("mira.config.load_config", fake_load_config)
+
+        created_models = []
+
+        def fake_create_llm(llm_config):
+            created_models.append(llm_config.model)
+            return SimpleNamespace(model=llm_config.model)
+
+        monkeypatch.setattr("mira.llm.create_llm", fake_create_llm)
+        indexed = []
+
+        async def fake_index_repo(**kwargs):
+            indexed.append(
+                (
+                    kwargs["owner"],
+                    kwargs["repo"],
+                    kwargs["config"].index.max_concurrent_requests,
+                    kwargs["llm"].model,
+                )
+            )
+            state["max_concurrent_requests"] = 5
+            state["indexing_model"] = "model-two"
+            return 3
+
+        monkeypatch.setattr("mira.index.indexer.index_repo", fake_index_repo)
+
+        await api._run_initial_indexing("full")
+
+        assert len(load_calls) == 2
+        assert created_models == ["model-one", "model-two"]
+        assert indexed == [
+            ("acme", "one", 2, "model-one"),
+            ("acme", "two", 5, "model-two"),
+        ]
+        assert all(store.closed for store in stores)
+        assert tracker.started == ["acme/one", "acme/two"]
+        assert [(u["owner"], u["repo"], u["status"]) for u in fake_db.status_updates] == [
+            ("acme", "one", "indexing"),
+            ("acme", "one", "ready"),
+            ("acme", "two", "indexing"),
+            ("acme", "two", "ready"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_setup_failure_marks_failed_repo_and_continues(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from mira.dashboard import api
+
+        fake_db, tracker, stores = _stub_initial_indexing_runtime(
+            monkeypatch, [_pending_repo("acme", "one"), _pending_repo("acme", "two")]
+        )
+        state = {"max_concurrent_requests": 2, "indexing_model": "model-one"}
+        load_calls = []
+
+        def fake_load_config(*args, **kwargs):
+            load_calls.append((args, kwargs))
+            return MiraConfig(
+                index={"max_concurrent_requests": state["max_concurrent_requests"]},
+                llm={"indexing_model": state["indexing_model"]},
+            )
+
+        monkeypatch.setattr("mira.config.load_config", fake_load_config)
+        created_models = []
+
+        def fake_create_llm(llm_config):
+            created_models.append(llm_config.model)
+            if len(created_models) == 1:
+                state["max_concurrent_requests"] = 5
+                state["indexing_model"] = "model-two"
+                raise RuntimeError("bad indexing model")
+            return SimpleNamespace(model=llm_config.model)
+
+        monkeypatch.setattr("mira.llm.create_llm", fake_create_llm)
+        indexed = []
+
+        async def fake_index_repo(**kwargs):
+            indexed.append((kwargs["repo"], kwargs["config"].index.max_concurrent_requests))
+            return 1
+
+        monkeypatch.setattr("mira.index.indexer.index_repo", fake_index_repo)
+
+        await api._run_initial_indexing("full")
+
+        assert len(load_calls) == 2
+        assert created_models == ["model-one", "model-two"]
+        assert indexed == [("two", 5)]
+        assert tracker.started == ["acme/two"]
+        assert len(stores) == 1
+        assert fake_db.status_updates == [
+            {
+                "owner": "acme",
+                "repo": "one",
+                "status": "failed",
+                "error": "bad indexing model",
+                "platform": "github",
+            },
+            {
+                "owner": "acme",
+                "repo": "two",
+                "status": "indexing",
+                "error": None,
+                "platform": "github",
+            },
+            {
+                "owner": "acme",
+                "repo": "two",
+                "status": "ready",
+                "error": None,
+                "platform": "github",
+            },
+        ]

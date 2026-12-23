@@ -7,8 +7,8 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from mira.config import MiraConfig, load_config
 from mira.core.file_types import is_indexable_path, language_from_path
+from mira.index.limiter import indexing_request_limiter
 from mira.index.manifests import is_manifest, parse_manifest
 from mira.index.store import (
     DirectorySummary,
@@ -303,6 +304,13 @@ def _build_file_summary(path: str, content: str, file_data: dict[str, Any]) -> F
     )
 
 
+@asynccontextmanager
+async def _llm_request_slot(semaphore: asyncio.Semaphore) -> AsyncIterator[None]:
+    """Hold the per-repository batch permit and one process-wide request permit."""
+    async with semaphore, indexing_request_limiter.slot():
+        yield
+
+
 def _indexing_temperature_kwargs(llm: Any) -> dict[str, Any]:
     config = llm.config
     if config.provider in {"bedrock", "codex-cli", "codex_cli", "codex"}:
@@ -334,7 +342,7 @@ async def _summarize_batch(
         {"role": "user", "content": "Summarize the files above."},
     ]
 
-    async with semaphore:
+    async with _llm_request_slot(semaphore):
         try:
             # Use the model's full output capacity instead of the default
             # 4096 — large batches were getting truncated mid-JSON
@@ -425,6 +433,7 @@ async def index_repo(
     """
     if config is None:
         config = load_config()
+    indexing_request_limiter.configure(config.index.max_concurrent_requests)
     if llm is None:
         from mira.dashboard.models_config import llm_config_for
 
@@ -905,7 +914,7 @@ async def _summarize_directories(
             {"role": "system", "content": prompt},
             {"role": "user", "content": "Summarize these directories."},
         ]
-        async with semaphore:
+        async with _llm_request_slot(semaphore):
             try:
                 raw = await llm.complete(
                     messages,
@@ -1020,6 +1029,7 @@ async def index_diff(
     """
     if config is None:
         config = load_config()
+    indexing_request_limiter.configure(config.index.max_concurrent_requests)
     if llm is None:
         from mira.dashboard.models_config import llm_config_for
 
@@ -1210,7 +1220,7 @@ async def _summarize_directories_selective(
             {"role": "user", "content": "Summarize this directory."},
         ]
 
-        async with semaphore:
+        async with _llm_request_slot(semaphore):
             try:
                 raw = await llm.complete(
                     messages, json_mode=True, **_indexing_temperature_kwargs(llm)

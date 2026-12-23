@@ -388,6 +388,9 @@ class ModelsResponse(BaseModel):
     indexing_temperature: IndexingTemperature
     indexing_temperature_source: str
     config_indexing_temperature: IndexingTemperature
+    indexing_max_concurrent_requests: int
+    indexing_max_concurrent_requests_source: str
+    config_indexing_max_concurrent_requests: int
     review_model: str
     security_model: str
     backend: str  # "openrouter" | "bedrock" | "openai-compatible"
@@ -413,6 +416,7 @@ class ModelsResponse(BaseModel):
 class ModelsUpdate(BaseModel):
     indexing_model: str
     indexing_temperature: IndexingTemperature | None = None
+    indexing_max_concurrent_requests: int | None = Field(default=None, ge=1, le=32)
     review_model: str
     security_model: str = ""
     review_thinking_mode: str = "off"
@@ -569,17 +573,6 @@ async def _run_initial_indexing(default_mode: str) -> None:
     from mira.llm import create_llm
     from mira.platforms.fetch import EmptyRepoError, make_fetcher
 
-    try:
-        config = load_config()
-        llm = create_llm(llm_config_for("indexing", config.llm))
-    except Exception as exc:
-        # Runs as a fire-and-forget task: without this, the error is lost and
-        # every repo in the batch stays "indexing" until a restart.
-        logger.exception("Initial indexing setup failed")
-        for r in to_index:
-            _app_db.set_repo_status(r.owner, r.repo, "failed", error=str(exc), platform=r.platform)
-        return
-
     for repo_record in to_index:
         owner, repo, platform = repo_record.owner, repo_record.repo, repo_record.platform
         full_name = f"{owner}/{repo}"
@@ -592,6 +585,17 @@ async def _run_initial_indexing(default_mode: str) -> None:
             # No usable token for this platform — leave it pending instead of
             # crashing on an empty auth header.
             logger.warning("Skipping initial index of %s — no %s token", full_name, platform)
+            continue
+        try:
+            # Resolve per repository so a dashboard change saved while an
+            # earlier repository in this setup batch ran is picked up.
+            config = load_config()
+            llm = create_llm(llm_config_for("indexing", config.llm))
+        except Exception as exc:
+            # Runs as a fire-and-forget task: without this, the error is lost
+            # and the affected repo stays "indexing" until a restart.
+            logger.exception("Initial indexing setup failed for %s", full_name)
+            _app_db.set_repo_status(owner, repo, "failed", error=str(exc), platform=platform)
             continue
         store = None
         run = None

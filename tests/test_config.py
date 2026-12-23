@@ -2,13 +2,43 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
 
 import mira.config as mira_config
-from mira.config import MiraConfig, find_config_file, load_config, set_global_defaults
+from mira.config import (
+    IndexConfig,
+    MiraConfig,
+    find_config_file,
+    load_config,
+    set_global_defaults,
+)
 from mira.exceptions import ConfigError
+
+
+class _FakeDb:
+    """Minimal AppDatabase surface used by load_config()."""
+
+    def __init__(
+        self,
+        settings: dict[str, str | None] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self._settings = settings or {}
+        self._error = error
+        self.requested_keys: list[str] = []
+
+    def get_setting(self, key: str) -> str | None:
+        self.requested_keys.append(key)
+        if self._error is not None:
+            raise self._error
+        return self._settings.get(key)
+
+    def get_global_review_overrides(self) -> dict[str, str]:
+        return {}
 
 
 @pytest.fixture(autouse=True)
@@ -350,3 +380,167 @@ class TestGlobalDefaults:
         )
         assert config.review.walkthrough is False
         assert config.review.walkthrough_sequence_diagram is True
+
+
+class TestIndexingMaxConcurrentRequests:
+    def test_default_and_bounds(self):
+        config = IndexConfig()
+        assert config.max_concurrent_requests == 4
+        assert config.llm_concurrency == 8
+
+        for value in (0, -1, 33):
+            with pytest.raises(ValueError):
+                IndexConfig(max_concurrent_requests=value)
+
+    @pytest.mark.parametrize("saved_value", ["2", "32"])
+    def test_dashboard_setting_applied_over_deployment(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        saved_value: str,
+    ):
+        deployment = tmp_path / "deployment.yaml"
+        deployment.write_text("index:\n  max_concurrent_requests: 6\n")
+        set_global_defaults(deployment)
+
+        db = _FakeDb({"indexing_max_concurrent_requests": saved_value})
+        monkeypatch.setattr("mira.dashboard.api._app_db", db)
+
+        config = load_config()
+
+        assert config.index.max_concurrent_requests == int(saved_value)
+        assert db.requested_keys == ["indexing_max_concurrent_requests"]
+
+    @pytest.mark.parametrize("saved_value", [None, ""])
+    def test_missing_or_empty_setting_falls_back_silently(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        saved_value: str | None,
+    ):
+        deployment = tmp_path / "deployment.yaml"
+        deployment.write_text("index:\n  max_concurrent_requests: 6\n")
+        set_global_defaults(deployment)
+
+        saved_settings = (
+            {} if saved_value is None else {"indexing_max_concurrent_requests": saved_value}
+        )
+        monkeypatch.setattr("mira.dashboard.api._app_db", _FakeDb(saved_settings))
+        caplog.clear()
+
+        with caplog.at_level(logging.WARNING, logger="mira.dashboard.models_config"):
+            config = load_config()
+
+        assert config.index.max_concurrent_requests == 6
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    @pytest.mark.parametrize("saved_value", ["0", "-1", "33", "not-a-number", "2.5"])
+    def test_invalid_setting_falls_back_with_one_warning(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        saved_value: str,
+    ):
+        deployment = tmp_path / "deployment.yaml"
+        deployment.write_text("index:\n  max_concurrent_requests: 6\n")
+        set_global_defaults(deployment)
+
+        db = _FakeDb({"indexing_max_concurrent_requests": saved_value})
+        monkeypatch.setattr("mira.dashboard.api._app_db", db)
+        caplog.clear()
+
+        with caplog.at_level(logging.WARNING, logger="mira.dashboard.models_config"):
+            config = load_config()
+
+        assert config.index.max_concurrent_requests == 6
+        warnings = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "indexing_max_concurrent_requests" in r.getMessage()
+        ]
+        assert len(warnings) == 1
+
+    def test_untrusted_repo_strips_process_cap_but_keeps_repo_index_settings(self, tmp_path: Path):
+        deployment = tmp_path / "deployment.yaml"
+        deployment.write_text("index:\n  max_concurrent_requests: 6\n")
+        set_global_defaults(deployment)
+
+        repo = tmp_path / "repo" / ".mira.yaml"
+        repo.parent.mkdir()
+        repo.write_text(
+            "index:\n  max_concurrent_requests: 16\n  llm_concurrency: 2\n  max_file_size: 12345\n"
+        )
+
+        config = load_config(repo)
+
+        assert config.index.max_concurrent_requests == 6
+        assert config.index.llm_concurrency == 2
+        assert config.index.max_file_size == 12345
+
+    def test_trusted_config_can_set_process_cap(self, tmp_path: Path):
+        deployment = tmp_path / "deployment.yaml"
+        deployment.write_text("index:\n  max_concurrent_requests: 6\n")
+        set_global_defaults(deployment)
+
+        trusted = tmp_path / "trusted.yaml"
+        trusted.write_text("index:\n  max_concurrent_requests: 16\n")
+
+        config = load_config(trusted, trust_execution_settings=True)
+
+        assert config.index.max_concurrent_requests == 16
+
+    def test_caller_overrides_beat_dashboard_and_repo(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment = tmp_path / "deployment.yaml"
+        deployment.write_text("index:\n  max_concurrent_requests: 5\n")
+        set_global_defaults(deployment)
+
+        repo = tmp_path / "repo" / ".mira.yaml"
+        repo.parent.mkdir()
+        repo.write_text("index:\n  max_concurrent_requests: 10\n  llm_concurrency: 2\n")
+        monkeypatch.setattr(
+            "mira.dashboard.api._app_db",
+            _FakeDb({"indexing_max_concurrent_requests": "2"}),
+        )
+
+        config = load_config(repo, {"index.max_concurrent_requests": 7})
+
+        assert config.index.max_concurrent_requests == 7
+        assert config.index.llm_concurrency == 2
+
+    def test_database_exception_logs_debug_and_loads_deployment_config(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        deployment = tmp_path / "deployment.yaml"
+        deployment.write_text(
+            "index:\n  max_concurrent_requests: 6\nllm:\n  model: trusted/model\n"
+        )
+        set_global_defaults(deployment)
+
+        monkeypatch.setattr(
+            "mira.dashboard.api._app_db",
+            _FakeDb(error=RuntimeError("db offline")),
+        )
+        caplog.clear()
+
+        with caplog.at_level(logging.DEBUG, logger="mira.config"):
+            config = load_config()
+
+        assert config.index.max_concurrent_requests == 6
+        assert config.llm.model == "trusted/model"
+        debug_records = [
+            r
+            for r in caplog.records
+            if r.name == "mira.config" and "skipping DB overrides" in r.getMessage()
+        ]
+        assert len(debug_records) == 1
+        assert debug_records[0].levelno == logging.DEBUG
+        assert "db offline" in debug_records[0].getMessage()

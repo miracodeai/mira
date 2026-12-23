@@ -408,6 +408,10 @@ class IndexConfig(BaseModel):
     # endpoints with low concurrency limits need a lower value to avoid
     # sustained 429 backoff loops during full-index runs.
     llm_concurrency: int = Field(default=8, ge=1, le=32)
+    # Process-wide cap on indexing LLM requests across overlapping repository runs.
+    # Deployment/dashboard-only; repositories can further restrict their own runs
+    # through llm_concurrency above.
+    max_concurrent_requests: int = Field(default=4, ge=1, le=32)
     # Skip indexing any file larger than this (bytes). Generated SDKs, vendored
     # bundles and large test fixtures burn indexing tokens for little value.
     # Defaults to the previous hard-coded tarball cap (1 MB) so it's a no-op
@@ -482,6 +486,13 @@ def _strip_deployment_only_settings(overlay: dict[str, Any]) -> dict[str, Any]:
         for key in _DEPLOYMENT_ONLY_LLM_KEYS:
             cleaned_llm.pop(key, None)
         cleaned["llm"] = cleaned_llm
+    # The process-wide request cap is deployment-controlled. Repository YAML
+    # retains llm_concurrency as an additional per-repository restriction.
+    index = cleaned.get("index")
+    if isinstance(index, dict):
+        cleaned_index = dict(index)
+        cleaned_index.pop("max_concurrent_requests", None)
+        cleaned["index"] = cleaned_index
     # Command authorization is deployment-controlled: a repository must not
     # be able to widen its own command allowlist.
     cleaned.pop("commands", None)
@@ -546,11 +557,23 @@ def load_config(
         # A DB error must never block a review.
         try:
             from mira.dashboard.api import _app_db
+            from mira.dashboard.models_config import resolve_indexing_max_concurrent_requests
 
             if _app_db is not None:
                 db_overrides = _app_db.get_global_review_overrides()
                 if db_overrides:
                     data = _deep_merge(data, db_overrides)
+                deployment_value = MiraConfig().index.max_concurrent_requests
+                index_defaults = data.get("index")
+                if isinstance(index_defaults, dict):
+                    deployment_value = index_defaults.get(
+                        "max_concurrent_requests", deployment_value
+                    )
+                db_value = _app_db.get_setting("indexing_max_concurrent_requests")
+                resolved, _source = resolve_indexing_max_concurrent_requests(
+                    deployment_value, db_value
+                )
+                data = _deep_merge(data, {"index": {"max_concurrent_requests": resolved}})
         except Exception as _db_exc:  # noqa: BLE001
             logger.debug("load_config: skipping DB overrides (%s)", _db_exc)
 

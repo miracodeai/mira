@@ -216,12 +216,19 @@ async def get_models() -> ModelsResponse:
         get_review_thinking_mode,
         get_security_model,
         resolve_api_style,
+        resolve_indexing_max_concurrent_requests,
         resolve_indexing_temperature,
     )
 
-    config = load_config()
+    config = load_config(use_dashboard=False)
     indexing_temperature, temperature_source = resolve_indexing_temperature(
         config.llm, _api._app_db.get_setting("indexing_temperature")
+    )
+    indexing_max_concurrent_requests, indexing_max_concurrent_requests_source = (
+        resolve_indexing_max_concurrent_requests(
+            config.index.max_concurrent_requests,
+            _api._app_db.get_setting("indexing_max_concurrent_requests"),
+        )
     )
     db_indexing = _api._app_db.get_setting("indexing_model")
     db_review = _api._app_db.get_setting("review_model")
@@ -242,6 +249,9 @@ async def get_models() -> ModelsResponse:
         indexing_temperature=indexing_temperature,
         indexing_temperature_source=temperature_source,
         config_indexing_temperature=config.llm.indexing_temperature,
+        indexing_max_concurrent_requests=indexing_max_concurrent_requests,
+        indexing_max_concurrent_requests_source=indexing_max_concurrent_requests_source,
+        config_indexing_max_concurrent_requests=config.index.max_concurrent_requests,
         review_model=review,
         security_model=security,
         backend=backend,
@@ -348,6 +358,14 @@ def set_models(body: ModelsUpdate, request: Request) -> dict:
         _api._app_db.set_setting(
             "indexing_temperature",
             "" if body.indexing_temperature is None else json.dumps(body.indexing_temperature),
+        )
+    # Omission preserves the saved value; null clears it back to deployment config.
+    if "indexing_max_concurrent_requests" in body.model_fields_set:
+        _api._app_db.set_setting(
+            "indexing_max_concurrent_requests",
+            ""
+            if body.indexing_max_concurrent_requests is None
+            else str(body.indexing_max_concurrent_requests),
         )
     # Stored as chosen, "off" included: the form shows the resolved mode, so
     # whatever comes back is the admin's decision and must win over the
