@@ -101,6 +101,12 @@ class LLMConfig(BaseModel):
     codex_home: str | None = None
     codex_sandbox: Literal["read-only"] = "read-only"
     codex_timeout_seconds: int = Field(default=900, gt=0)
+    # Claude Code provider settings. Auth is the subscription token from
+    # `claude setup-token`, read from CLAUDE_CODE_OAUTH_TOKEN. The concurrency cap
+    # covers the whole process: each call is a separate Claude Code process.
+    claude_code_command: str = "claude"
+    claude_code_timeout_seconds: int = Field(default=900, gt=0)
+    claude_code_max_concurrency: int = Field(default=2, gt=0)
 
     @field_validator("base_url")
     @classmethod
@@ -469,6 +475,9 @@ _DEPLOYMENT_ONLY_LLM_KEYS = frozenset(
         "codex_home",
         "codex_sandbox",
         "codex_timeout_seconds",
+        "claude_code_command",
+        "claude_code_timeout_seconds",
+        "claude_code_max_concurrency",
     }
 )
 

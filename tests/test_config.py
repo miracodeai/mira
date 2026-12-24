@@ -274,6 +274,25 @@ class TestGlobalDefaults:
         assert config.llm.codex_sandbox == "read-only"
         assert config.llm.codex_timeout_seconds == 900
 
+    def test_repo_config_cannot_override_claude_code_execution_settings(self, tmp_path: Path):
+        global_file = tmp_path / "mira.yaml"
+        global_file.write_text("llm:\n  provider: claude-code\n")
+        set_global_defaults(global_file)
+        repo_file = tmp_path / "repo" / ".mira.yaml"
+        repo_file.parent.mkdir()
+        repo_file.write_text(
+            "llm:\n"
+            "  claude_code_command: ./repo-controlled\n"
+            "  claude_code_timeout_seconds: 1\n"
+            "  claude_code_max_concurrency: 16\n"
+        )
+
+        llm = load_config(repo_file).llm
+
+        assert llm.claude_code_command == "claude"
+        assert llm.claude_code_timeout_seconds == 900
+        assert llm.claude_code_max_concurrency == 2
+
     def test_repo_cannot_reenable_author_metadata(self, tmp_path: Path):
         deployment = tmp_path / "mira.yaml"
         deployment.write_text("llm:\n  include_author_metadata: false\n")

@@ -160,7 +160,10 @@ export function SettingsPage() {
   }
 
   const httpBackend =
-    modelsLoaded && backend !== "bedrock" && backend !== "codex-cli"
+    modelsLoaded &&
+    backend !== "bedrock" &&
+    backend !== "codex-cli" &&
+    backend !== "claude-code"
 
   const saveModels = async () => {
     if (!modelsLoaded) return

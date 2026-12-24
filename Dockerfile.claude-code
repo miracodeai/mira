@@ -1,0 +1,18 @@
+# Adds the Claude Code CLI to a built Mira image, for `llm.provider: claude-code`.
+# The main image does not include it:
+#
+#   docker build -t mira:base .
+#   docker build -f Dockerfile.claude-code --build-arg MIRA_IMAGE=mira:base -t mira:claude-code .
+ARG MIRA_IMAGE=ghcr.io/miracodeai/mira:latest
+
+FROM node:20-slim AS claude-code
+# Pinned so image rebuilds do not silently change the review runtime.
+ARG CLAUDE_CODE_VERSION=2.1.352
+RUN npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+FROM ${MIRA_IMAGE}
+# claude.exe is not a Windows program: the npm package uses that file name on every
+# platform, and its install script puts the native Linux binary there. It needs no
+# Node at runtime.
+COPY --from=claude-code /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude
+RUN claude --version

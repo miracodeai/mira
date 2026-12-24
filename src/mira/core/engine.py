@@ -2220,7 +2220,9 @@ class ReviewEngine:
                         failure=_chunk_failure(
                             idx,
                             chunk,
-                            f"review failed ({type(exc).__name__})",
+                            exc.safe_message
+                            if isinstance(exc, MiraError)
+                            else f"review failed ({type(exc).__name__})",
                             hops=hops,
                             excerpt=raw_response or str(exc),
                         )

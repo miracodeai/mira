@@ -21,6 +21,11 @@ def create_llm(config: LLMConfig) -> LLMProviderProtocol:
 
         return CodexCLIProvider(config)
 
+    if config.provider in {"claude-code", "claude_code"}:
+        from mira.llm.claude_code import ClaudeCodeProvider
+
+        return ClaudeCodeProvider(config)
+
     if config.api_style == "responses":
         from mira.llm.responses import ResponsesProvider
 
