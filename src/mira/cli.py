@@ -147,7 +147,8 @@ def main() -> None:
 @click.option(
     "--trust-execution-settings",
     is_flag=True,
-    help="Operator-only: allow --config to set Codex command, auth home, sandbox, and timeout",
+    help="Operator-only: allow --config to set the provider and Codex/Claude Code "
+    "execution settings",
 )
 @click.option(
     "--no-walkthrough",

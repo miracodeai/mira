@@ -348,8 +348,18 @@ async def agentic_review_loop(
     With ``second_look`` the submission is followed by one more turn over
     the same transcript asking for the concrete defects the model analysed
     but withheld; its comments are appended to the submission.
+
+    Providers without tool calling (the CLI backends) get one plain review
+    instead: the prompt must not offer helpers they cannot call, and their
+    errors propagate so the caller can report the actual cause.
     """
     from mira.llm.agentic_tools import AGENTIC_TOOLS
+
+    if not getattr(llm, "supports_tool_calling", True):
+        raw = await llm.review(messages)
+        single_pass = [*messages, {"role": "assistant", "content": "Submitted review:\n" + raw}]
+        raw = await _finish_submission(llm, single_pass, raw, executor, second_look)
+        return AgenticLoopResult(raw_arguments=raw, conversation=single_pass)
 
     max_hops = max(1, int(max_hops))
     tools = [*AGENTIC_TOOLS, SUBMIT_REVIEW_TOOL]

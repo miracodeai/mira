@@ -137,6 +137,37 @@ LLM_ERROR_MESSAGES: dict[str, ErrorMessage] = {
         full="Codex CLI response did not contain a JSON object: {excerpt}",
         safe="Codex CLI response did not contain a JSON object",
     ),
+    # Claude Code provider errors
+    "claude_code_token_missing": ErrorMessage(
+        full="CLAUDE_CODE_OAUTH_TOKEN is not set. Create a token with `claude setup-token`.",
+        safe="Claude Code is not signed in — set CLAUDE_CODE_OAUTH_TOKEN",
+    ),
+    "claude_code_command_not_found": ErrorMessage(
+        full="Claude Code command not found or not executable: {command!r}. "
+        "Install @anthropic-ai/claude-code or set llm.claude_code_command.",
+        safe="Claude Code command not found — install @anthropic-ai/claude-code "
+        "or set llm.claude_code_command",
+    ),
+    "claude_code_timeout": ErrorMessage(
+        full="Claude Code timed out after {seconds}s",
+        safe="Claude Code timed out",
+    ),
+    "claude_code_usage_limit": ErrorMessage(
+        full="Claude subscription limit reached: {detail}",
+        safe="Claude subscription limit reached — try again after it resets",
+    ),
+    "claude_code_auth_failed": ErrorMessage(
+        full="Claude Code rejected CLAUDE_CODE_OAUTH_TOKEN: {detail}",
+        safe="Claude Code sign-in failed — renew CLAUDE_CODE_OAUTH_TOKEN with `claude setup-token`",
+    ),
+    "claude_code_failed": ErrorMessage(
+        full="Claude Code failed with exit {exit_code}: {detail}",
+        safe="Claude Code failed",
+    ),
+    "claude_code_no_json_object": ErrorMessage(
+        full="Claude Code response did not contain the required JSON object: {excerpt}",
+        safe="Claude Code response did not contain the required JSON object",
+    ),
 }
 
 

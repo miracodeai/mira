@@ -92,3 +92,9 @@ jobs:
 
       - name: Smoke test — UI assets bundled
         run: docker run --rm --entrypoint ls mira:ci /app/ui_dist/index.html
+
+      - name: Build Claude Code add-on image
+        run: docker build -f Dockerfile.claude-code --build-arg MIRA_IMAGE=mira:ci -t mira:ci-claude-code .
+
+      - name: Smoke test — add-on keeps the default ENTRYPOINT
+        run: docker run --rm mira:ci-claude-code --help

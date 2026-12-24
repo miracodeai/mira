@@ -28,6 +28,9 @@ class TestActiveBackend:
     def test_codex_cli_provider(self):
         assert active_backend(LLMConfig(provider="codex-cli")) == "codex-cli"
 
+    def test_claude_code_provider(self):
+        assert active_backend(LLMConfig(provider="claude-code")) == "claude-code"
+
     def test_generic_endpoint(self):
         assert (
             active_backend(LLMConfig(base_url="http://localhost:11434/v1")) == "openai-compatible"
@@ -50,6 +53,15 @@ class TestBuildOptions:
     def test_openrouter_does_not_offer_codex_models(self):
         values = [m["value"] for m in build_options("openrouter", None, "review")]
         assert "codex-default" not in values
+
+    def test_claude_code_backend_only_offers_its_own_models(self):
+        values = {m["value"] for m in build_options("claude-code", None, "review")}
+        assert values == {"claude-code-default", "haiku", "sonnet", "opus"}
+
+    @pytest.mark.parametrize("backend", ["openrouter", "codex-cli", "bedrock"])
+    def test_other_backends_do_not_offer_claude_code_models(self, backend):
+        values = [m["value"] for m in build_options(backend, None, "review")]
+        assert "sonnet" not in values
 
     def test_dynamic_merged_and_deduped_against_registry(self):
         dynamic = [

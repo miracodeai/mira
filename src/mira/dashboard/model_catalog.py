@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 _CATALOG_TTL = 3600.0
 _FAILURE_TTL = 60.0
+_CLI_BACKENDS = frozenset({"codex-cli", "claude-code"})
+_OWN_MODELS = _CLI_BACKENDS | {"bedrock"}
 _cache: dict[str, tuple[float, list[dict] | None]] = {}
 _locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
@@ -35,6 +37,8 @@ def active_backend(config: LLMConfig) -> str:
         return "bedrock"
     if config.provider in {"codex-cli", "codex_cli", "codex"}:
         return "codex-cli"
+    if config.provider in {"claude-code", "claude_code"}:
+        return "claude-code"
     profile = profiles.resolve(config.base_url)
     return "openrouter" if profile.get("name") == "openrouter" else "openai-compatible"
 
@@ -101,7 +105,7 @@ async def fetch_catalog(config: LLMConfig) -> list[dict] | None:
     backend = active_backend(config)
     if backend == "bedrock":
         cache_key = f"bedrock:{config.region}:{config.aws_profile or ''}"
-    elif backend == "codex-cli":
+    elif backend in _CLI_BACKENDS:
         return None
     else:
         cache_key = config.base_url
@@ -148,11 +152,8 @@ def build_options(backend: str, dynamic: list[dict] | None, purpose: str) -> lis
     options = []
     for model_id, info in registry.all_models().items():
         provider = info.get("provider")
-        if backend == "bedrock" and provider != "bedrock":
-            continue
-        if backend == "codex-cli" and provider != "codex-cli":
-            continue
-        if backend not in {"bedrock", "codex-cli"} and provider in {"bedrock", "codex-cli"}:
+        # These backends serve only their own registry entries, and nobody else's.
+        if provider != backend and (backend in _OWN_MODELS or provider in _OWN_MODELS):
             continue
         if purpose not in (info.get("purposes") or []):
             continue

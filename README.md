@@ -195,6 +195,52 @@ Mira disables ensemble sampling for this provider. The mounted OAuth session is
 still a sensitive deployment credential: use a dedicated Codex account/session
 and isolate the Mira container from unrelated host files and services.
 
+### Claude Code
+
+Mira can also run on a Claude subscription through Claude Code instead of an
+Anthropic API key. Create a token on a machine with a browser, then pass it to
+Mira as `CLAUDE_CODE_OAUTH_TOKEN`:
+
+```bash
+claude setup-token
+```
+
+```yaml
+# mira.yaml
+llm:
+  provider: "claude-code"
+  model: "sonnet"                   # or haiku, opus, a full Claude model id, claude-code-default
+  indexing_model: "haiku"
+  claude_code_timeout_seconds: 900  # optional
+  claude_code_max_concurrency: 2    # optional; simultaneous Claude Code processes
+```
+
+The Mira image does not include Claude Code. Add a pinned version on top of it
+with `Dockerfile.claude-code`, then run the resulting image:
+
+```bash
+docker build -t mira:base .
+docker build -f Dockerfile.claude-code --build-arg MIRA_IMAGE=mira:base -t mira:claude-code .
+```
+
+Outside Docker, install Claude Code so that `claude` is on Mira's `PATH`, or set
+`llm.claude_code_command`. Models saved in the dashboard override `mira.yaml`,
+so re-select them there after switching provider.
+
+Each call runs `claude -p` in an empty temporary workspace with all built-in
+tools, MCP servers and settings files disabled. The child process gets a minimal
+environment without `ANTHROPIC_API_KEY` or any other Mira credential. When the
+plan's limit is reached, reviews fail with a clear error until it resets; Mira
+never falls back to a paid key.
+
+Reviews are a single pass: Mira's mid-review file lookups are not available, and
+temperature and output-token controls do not apply. The command, timeout and
+concurrency settings are deployment-only, like the Codex ones.
+
+Usage counts against the subscription's own limits. Anthropic's terms expect
+plans to be used by the individual who holds them; check them before using one
+plan to review a whole team's pull requests.
+
 ## Configuration
 
 `mira.yaml` (loaded via `--config`) holds deployment-wide defaults. Drop a `.mira.yaml` in any repo — or use the dashboard — to override per-repo; both deep-merge over `mira.yaml` for that repo only:
@@ -215,7 +261,7 @@ by your endpoint. The dashboard's **Indexing Temperature** setting overrides
 config; **Inherit deployment config** clears that override. This does not change
 reviewer temperature defaults or reasoning effort. Existing reasoning policy may
 still omit a numeric temperature. Bedrock uses `0.0` for index summaries.
-Codex CLI manages sampling itself.
+Codex CLI and Claude Code manage sampling themselves.
 
 ```yaml
 llm:
