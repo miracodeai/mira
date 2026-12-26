@@ -33,13 +33,13 @@ if [ -n "$MIRA_GITHUB_PRIVATE_KEY_PATH" ]; then
   fi
 fi
 
-# Ensure index directory exists
-mkdir -p "$MIRA_INDEX_DIR"
-
 # Set defaults only if not already set by .env
 export ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
 export MIRA_MODEL="${MIRA_MODEL:-anthropic/claude-sonnet-4-6}"
 export MIRA_INDEX_DIR="${MIRA_INDEX_DIR:-./data/indexes}"
+
+# Ensure index directory exists
+mkdir -p "$MIRA_INDEX_DIR"
 
 # Debug
 echo "  MIRA_GITHUB_APP_ID=${MIRA_GITHUB_APP_ID:-(not set)}"
