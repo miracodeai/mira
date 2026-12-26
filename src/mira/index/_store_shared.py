@@ -7,6 +7,7 @@ they don't touch SQL themselves, so they live in one place.
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -15,6 +16,18 @@ if TYPE_CHECKING:
         ExternalRef,
         FileSummary,
     )
+
+
+def target_keys(path: str) -> list[str]:
+    """Every ``target_path`` under which an edge to ``path`` can be stored.
+
+    A Go import names a package, which is a directory, so the indexing model
+    often cannot tell which file defines a symbol and returns the directory.
+    """
+    if not path.endswith(".go"):
+        return [path]
+    package = str(PurePosixPath(path).parent)
+    return [path, package, f"{package}/"]
 
 
 class _StoreSharedMixin:

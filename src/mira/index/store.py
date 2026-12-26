@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from mira.index._package_search import PackageGroups, matching_sqlite_packages
-from mira.index._store_shared import _StoreSharedMixin
+from mira.index._store_shared import _StoreSharedMixin, target_keys
 from mira.models import PRFingerprint
 
 logger = logging.getLogger(__name__)
@@ -669,8 +669,10 @@ class IndexStore(_StoreSharedMixin):
 
     def get_dependents(self, path: str) -> list[str]:
         """Files that import this path."""
+        keys = target_keys(path)
+        marks = ",".join("?" * len(keys))
         rows = self._conn.execute(
-            "SELECT source_path FROM imports WHERE target_path = ?", (path,)
+            f"SELECT DISTINCT source_path FROM imports WHERE target_path IN ({marks})", keys
         ).fetchall()
         return [r[0] for r in rows]
 
@@ -769,10 +771,12 @@ class IndexStore(_StoreSharedMixin):
 
     def get_call_graph(self, path: str, symbol: str) -> list[tuple[str, str]]:
         """Who calls this symbol? Returns list of (file_path, calling_symbol)."""
+        keys = target_keys(path)
+        marks = ",".join("?" * len(keys))
         rows = self._conn.execute(
-            "SELECT source_path, source_symbol FROM symbol_refs "
-            "WHERE target_path = ? AND target_symbol = ?",
-            (path, symbol),
+            "SELECT DISTINCT source_path, source_symbol FROM symbol_refs "
+            f"WHERE target_path IN ({marks}) AND target_symbol = ?",
+            (*keys, symbol),
         ).fetchall()
         return [(r[0], r[1]) for r in rows]
 
@@ -803,14 +807,18 @@ class IndexStore(_StoreSharedMixin):
         """
         counts: dict[str, int] = {}
         for path in paths:
+            keys = target_keys(path)
+            marks = ",".join("?" * len(keys))
             # Count import dependents
             import_count = self._conn.execute(
-                "SELECT COUNT(*) FROM imports WHERE target_path = ?", (path,)
+                f"SELECT COUNT(DISTINCT source_path) FROM imports WHERE target_path IN ({marks})",
+                keys,
             ).fetchone()[0]
             # Count symbol_ref callers
             ref_count = self._conn.execute(
-                "SELECT COUNT(DISTINCT source_path) FROM symbol_refs WHERE target_path = ?",
-                (path,),
+                "SELECT COUNT(DISTINCT source_path) FROM symbol_refs "
+                f"WHERE target_path IN ({marks})",
+                keys,
             ).fetchone()[0]
             counts[path] = import_count + ref_count
         return counts

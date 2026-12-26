@@ -13,6 +13,7 @@ from mira.index.store import (
     IndexStore,
     SymbolInfo,
 )
+from tests.go_package_cases import check_directory_targets_are_go_only, check_go_package_edges
 
 
 @pytest.fixture
@@ -285,3 +286,11 @@ class TestIndexStoreOpen:
         store2 = IndexStore.open("testowner", "testrepo")
         assert store2.get_summary("test.py") is not None
         store2.close()
+
+
+def test_go_callers_are_found_by_package(store):
+    check_go_package_edges(store)
+
+
+def test_directory_targets_only_match_go_files(store):
+    check_directory_targets_are_go_only(store)
