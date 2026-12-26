@@ -29,7 +29,7 @@ Mira reviews your pull requests using your choice of LLM (via [OpenRouter](https
 - **Model agnostic** — Run Claude, GPT, Gemini, DeepSeek, Llama, or any OpenAI-compatible endpoint: OpenRouter, vLLM, Ollama, Together, Groq, Fireworks, or AWS Bedrock direct. Per-provider quirks are config, not code, so adding a provider is a one-line entry.
 - **Zero markup on LLM costs** — Bring your own key. You pay the model provider directly; Mira never proxies your spend or adds a multiplier. The dashboard shows real per-repo, per-model cost — not estimates.
 - **Learns from your context** — Mira synthesizes rules from your merged PRs: rejected comments and human review patterns become team rules that shape future reviews.
-- **You set the rules** — Define custom and org-wide review rules in plain language, per-repo via `.mira.yaml` or from the dashboard.
+- **You set the rules** — Define custom and org-wide review rules in plain language, via a local `.mira.yaml` for CLI reviews or from the dashboard.
 - **Privacy first** — Self-hosted by default. Diffs, indexes, review history, and CVE data live in your SQLite or Postgres, on infra you own. No phone-home, no required telemetry, no "is this used for training?"
 - **Low-noise reviews** — Confidence thresholds, dedup, a self-critique pass, and per-PR caps mean every comment is one worth reading — Mira has the best precision of any top-tier tool on the public [Code Review Bench](#benchmark), on a model that costs cents per review.
 - **Catches PRs stepping on each other** — While reviewing, Mira checks the repo's other open PRs and flags merge-conflict risk and duplicate effort right in the walkthrough.
@@ -197,10 +197,12 @@ and isolate the Mira container from unrelated host files and services.
 
 ## Configuration
 
-`mira.yaml` (loaded via `--config`) holds deployment-wide defaults. Drop a `.mira.yaml` in any repo — or use the dashboard — to override per-repo; both deep-merge over `mira.yaml` for that repo only:
+For hosted reviews, use `mira serve --config mira.yaml` to set deployment defaults. The server does not fetch `.mira.yaml` from repositories it reviews. Use the dashboard to manage server settings.
+
+For local reviews, `mira review` looks for `.mira.yaml` in the current directory and its parents unless you specify `--config`. For example:
 
 ```yaml
-# .mira.yaml — optional per-repo override
+# .mira.yaml — local CLI review settings
 filter:
   confidence_threshold: 0.5  # noisier repo → lower bar
   max_comments: 10
