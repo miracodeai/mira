@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from mira.exceptions import ConfigError
 
@@ -419,6 +419,34 @@ class ProviderConfig(BaseModel):
     type: str = "github"
 
 
+class ClaudeMemConfig(BaseModel):
+    """Opt-in Claude-Mem (:37777) review-time session memory settings."""
+
+    enabled: bool = False
+    worker_url: str = "http://127.0.0.1:37777"
+    project: str | None = None
+    workspace_dir: str | None = None
+    token: str | None = None
+    allow_remote: bool = False
+    allow_save: bool = False
+    timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
+    max_results: int = Field(default=5, ge=1, le=50)
+    max_response_bytes: int = Field(default=1_048_576, ge=1024, le=10_485_760)
+
+    @model_validator(mode="after")
+    def _validate_settings(self) -> ClaudeMemConfig:
+        from mira.index.claude_mem import resolve_project_id, validate_worker_url
+
+        self.worker_url = validate_worker_url(self.worker_url, allow_remote=self.allow_remote)
+        if self.project is not None:
+            self.project = resolve_project_id(self.project)
+        if self.token is not None:
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in self.token):
+                raise ValueError("claude_mem.token must not contain control characters")
+            self.token = self.token.strip() or None
+        return self
+
+
 class DatabaseConfig(BaseModel):
     url: str = ""  # empty = SQLite fallback. "postgresql://user:pass@host:5432/mira"
     admin_password: str = (
@@ -434,6 +462,7 @@ class MiraConfig(BaseModel):
     index: IndexConfig = Field(default_factory=IndexConfig)
     provider: ProviderConfig = Field(default_factory=ProviderConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    claude_mem: ClaudeMemConfig = Field(default_factory=ClaudeMemConfig)
 
 
 def find_config_file(start_dir: Path | None = None) -> Path | None:
@@ -485,6 +514,8 @@ def _strip_deployment_only_settings(overlay: dict[str, Any]) -> dict[str, Any]:
     # Command authorization is deployment-controlled: a repository must not
     # be able to widen its own command allowlist.
     cleaned.pop("commands", None)
+    # Claude-Mem worker connection/credentials/save settings are deployment-only.
+    cleaned.pop("claude_mem", None)
     # Free-form text injected into system prompts must come from a trusted source.
     review = cleaned.get("review")
     if isinstance(review, dict):
