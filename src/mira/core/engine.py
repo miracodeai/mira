@@ -1773,6 +1773,8 @@ class ReviewEngine:
                         store=store,
                         token_budget=self.config.review.context_token_budget,
                         source_fetcher=source_fetcher,
+                        claude_mem_config=self.config.claude_mem,
+                        claude_mem_project=f"{pr_info.owner}/{pr_info.repo}",
                     )
                     doc_context = store.get_all_review_context_text()
                     if doc_context:

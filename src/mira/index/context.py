@@ -7,13 +7,17 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from mira.core.file_types import language_from_extension
+from mira.index.claude_mem import fetch_claude_mem_context
 from mira.index.extract import extract_symbols, find_symbol_by_name
 from mira.index.store import IndexStore
 from mira.models import PRInfo
 from mira.providers.base import BaseProvider
+
+if TYPE_CHECKING:
+    from mira.config import ClaudeMemConfig
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +61,9 @@ async def build_code_context(
     store: IndexStore,
     token_budget: int = _DEFAULT_TOKEN_BUDGET,
     source_fetcher: SourceFetcher | None = None,
+    *,
+    claude_mem_config: ClaudeMemConfig | None = None,
+    claude_mem_project: str | None = None,
 ) -> str:
     """Build a compact codebase context block for the review prompt.
 
@@ -256,6 +263,15 @@ async def build_code_context(
 
     if blast_parts:
         parts.extend(blast_parts)
+
+    if claude_mem_config is not None and claude_mem_config.enabled:
+        memory_block = await fetch_claude_mem_context(
+            changed_paths,
+            claude_mem_config,
+            project=claude_mem_project,
+        )
+        if memory_block:
+            parts.append(memory_block)
 
     result = "\n".join(parts)
 
