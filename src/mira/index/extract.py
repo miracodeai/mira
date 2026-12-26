@@ -273,7 +273,7 @@ def _extract_go(lines: list[str]) -> list[SymbolSpan]:
         fn_match = _GO_FUNC.match(line)
         if fn_match:
             receiver, name = fn_match.group(1), fn_match.group(2)
-            end = _find_brace_end(lines, i)
+            end = _find_go_end(lines, i)
             symbols.append(
                 SymbolSpan(
                     name=name,
@@ -289,7 +289,7 @@ def _extract_go(lines: list[str]) -> list[SymbolSpan]:
 
         type_match = _GO_TYPE.match(line)
         if type_match:
-            end = _find_brace_end(lines, i)
+            end = _find_go_end(lines, i)
             symbols.append(
                 SymbolSpan(
                     name=type_match.group(1),
@@ -424,6 +424,32 @@ def _extract_java(lines: list[str]) -> list[SymbolSpan]:
         i += 1
 
     return symbols
+
+
+def _find_go_end(lines: list[str], start: int) -> int:
+    """Find the last line of a Go declaration starting at ``start``.
+
+    A Go signature can hold balanced braces of its own (``interface{}``,
+    ``chan struct{}``), so a line ends the declaration only if braces are
+    balanced at its end and the parameter list is closed.
+    """
+    depth = 0
+    parens = 0
+    opened = False
+    for i in range(start, len(lines)):
+        for ch in lines[i]:
+            if ch == "{":
+                depth += 1
+                opened = True
+            elif ch == "}":
+                depth -= 1
+            elif depth == 0 and ch == "(":
+                parens += 1
+            elif depth == 0 and ch == ")":
+                parens -= 1
+        if opened and depth <= 0 and parens <= 0:
+            return i
+    return len(lines) - 1
 
 
 def _find_brace_end(lines: list[str], start: int) -> int:

@@ -69,3 +69,36 @@ def test_go_generic_receiver():
     src = "func (c *Cache[K, V]) Get(key K) (V, bool) {\n\treturn c.get(key)\n}\n"
     symbols = extract_symbols(src, "go")
     assert symbols[0].qualified_name == "Cache.Get"
+
+
+def test_go_empty_braces_in_a_signature_do_not_end_the_function():
+    source = """\
+package log
+
+func (l *Logger) Error(msg string, fields ...interface{}) {
+	l.write(msg, fields)
+}
+
+func Wait(done chan struct{}) error {
+	<-done
+	return nil
+}
+
+func Decode(
+	target interface{},
+	raw string,
+) (interface{}, error) {
+	return parse(target, raw)
+}
+
+func (GiveUp) isDecision() {}
+
+func After() {}
+"""
+    by_name = {s.name: s for s in extract_symbols(source, "go")}
+
+    assert "l.write(msg, fields)" in by_name["Error"].source
+    assert "return nil" in by_name["Wait"].source
+    assert "return parse(target, raw)" in by_name["Decode"].source
+    assert by_name["Decode"].source.endswith("\n}")
+    assert by_name["After"].source == "func After() {}"
