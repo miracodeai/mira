@@ -16,7 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from mira.index._package_search import PackageGroups
-from mira.index._store_shared import _StoreSharedMixin
+from mira.index._store_shared import _StoreSharedMixin, target_keys
 from mira.index.store import (
     BlastRadiusEntry,
     DirectorySummary,
@@ -798,9 +798,12 @@ class PgIndexStore(_StoreSharedMixin):
         return fs
 
     def get_dependents(self, path: str) -> list[str]:
+        keys = target_keys(path)
+        marks = ",".join(["%s"] * len(keys))
         rows = self._fetchall(
-            "SELECT source_path FROM imports WHERE owner=%s AND repo=%s AND target_path=%s",
-            (self._owner, self._repo, path),
+            "SELECT DISTINCT source_path FROM imports "
+            f"WHERE owner=%s AND repo=%s AND target_path IN ({marks})",
+            (self._owner, self._repo, *keys),
         )
         return [r[0] for r in rows]
 
@@ -935,10 +938,12 @@ class PgIndexStore(_StoreSharedMixin):
     # ── Call graph / blast radius ──
 
     def get_call_graph(self, path: str, symbol: str) -> list[tuple[str, str]]:
+        keys = target_keys(path)
+        marks = ",".join(["%s"] * len(keys))
         rows = self._fetchall(
-            "SELECT source_path, source_symbol FROM symbol_refs "
-            "WHERE owner=%s AND repo=%s AND target_path=%s AND target_symbol=%s",
-            (self._owner, self._repo, path, symbol),
+            "SELECT DISTINCT source_path, source_symbol FROM symbol_refs "
+            f"WHERE owner=%s AND repo=%s AND target_path IN ({marks}) AND target_symbol=%s",
+            (self._owner, self._repo, *keys, symbol),
         )
         return [(r[0], r[1]) for r in rows]
 
@@ -965,15 +970,18 @@ class PgIndexStore(_StoreSharedMixin):
         counts: dict[str, int] = {}
         with self._cursor() as cur:
             for path in paths:
+                keys = target_keys(path)
+                marks = ",".join(["%s"] * len(keys))
                 cur.execute(
-                    "SELECT COUNT(*) FROM imports WHERE owner=%s AND repo=%s AND target_path=%s",
-                    (self._owner, self._repo, path),
+                    "SELECT COUNT(DISTINCT source_path) FROM imports "
+                    f"WHERE owner=%s AND repo=%s AND target_path IN ({marks})",
+                    (self._owner, self._repo, *keys),
                 )
                 import_count = cur.fetchone()[0]
                 cur.execute(
                     "SELECT COUNT(DISTINCT source_path) FROM symbol_refs "
-                    "WHERE owner=%s AND repo=%s AND target_path=%s",
-                    (self._owner, self._repo, path),
+                    f"WHERE owner=%s AND repo=%s AND target_path IN ({marks})",
+                    (self._owner, self._repo, *keys),
                 )
                 ref_count = cur.fetchone()[0]
                 counts[path] = import_count + ref_count

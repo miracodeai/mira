@@ -20,6 +20,7 @@ from mira.index import pg_store
 from mira.index.pg_store import _PG_SCHEMA, PgIndexStore
 from mira.index.store import IndexStore
 from mira.models import PRFingerprint
+from tests.go_package_cases import check_directory_targets_are_go_only, check_go_package_edges
 
 
 class _FakeCursor:
@@ -268,3 +269,11 @@ def test_feedback_quality_by_author(store):
         "rejected": 0,
         "human_review": 0,
     }
+
+
+def test_go_callers_are_found_by_package(store):
+    check_go_package_edges(store)
+
+
+def test_directory_targets_only_match_go_files(store):
+    check_directory_targets_are_go_only(store)
