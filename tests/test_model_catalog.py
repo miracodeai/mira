@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
 from mira.config import LLMConfig
@@ -27,6 +28,10 @@ class TestActiveBackend:
 
     def test_codex_cli_provider(self):
         assert active_backend(LLMConfig(provider="codex-cli")) == "codex-cli"
+
+    def test_trustedrouter_endpoint(self):
+        config = LLMConfig(base_url="https://api.trustedrouter.com/v1")
+        assert active_backend(config) == "trustedrouter"
 
     def test_generic_endpoint(self):
         assert (
@@ -121,6 +126,31 @@ class TestFetchCatalog:
         results = await asyncio.gather(*(fetch_catalog(LLMConfig()) for _ in range(5)))
         assert all(r == [{"value": "m", "label": "m"}] for r in results)
         assert calls == 1
+
+    @pytest.mark.asyncio
+    async def test_trustedrouter_lists_its_own_tool_models(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "other-router-key")
+        monkeypatch.setenv("TRUSTEDROUTER_API_KEY", "tr-test-key")
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((str(request.url), request.headers.get("Authorization")))
+            data = [
+                {"id": "trustedrouter/auto", "supported_parameters": ["tools"]},
+                {"id": "vendor/embedding", "supported_parameters": []},
+            ]
+            return httpx.Response(200, json={"data": data})
+
+        real_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            model_catalog.httpx,
+            "AsyncClient",
+            lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+        )
+        config = LLMConfig(base_url="https://api.trustedrouter.com/v1")
+        options = build_options("trustedrouter", await fetch_catalog(config), "review")
+        assert [m["value"] for m in options] == ["trustedrouter/auto"]
+        assert seen == [("https://api.trustedrouter.com/v1/models", "Bearer tr-test-key")]
 
     def test_bedrock_cache_key_includes_profile(self):
         # Switching aws_profile must not serve the previous account's catalog.

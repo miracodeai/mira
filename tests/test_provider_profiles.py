@@ -18,6 +18,13 @@ class TestResolve:
     def test_trailing_slash_insensitive(self):
         assert profiles.resolve("https://openrouter.ai/api/v1/")["name"] == "openrouter"
 
+    def test_matches_trustedrouter_by_base_url(self):
+        p = profiles.resolve("https://api.trustedrouter.com/v1")
+        assert p["name"] == "trustedrouter"
+        assert p["api_key_env"] == "TRUSTEDROUTER_API_KEY"
+        assert p["api_key_fallback"] is False
+        assert p["model_prefix"] == "verbatim"
+
     def test_unknown_url_returns_portable_default(self):
         p = profiles.resolve("https://some-new-llm.example/v1")
         assert p["name"] == ""

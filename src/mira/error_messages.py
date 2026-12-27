@@ -33,6 +33,10 @@ LLM_ERROR_MESSAGES: dict[str, ErrorMessage] = {
         ),
         safe="No API key found",
     ),
+    "no_provider_api_key": ErrorMessage(
+        full="No API key found. Set {api_key_env} in the environment.",
+        safe="No API key found",
+    ),
     "api_error": ErrorMessage(
         full="LLM API error {status}: {body}",
         safe="LLM API error {status}",

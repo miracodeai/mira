@@ -77,6 +77,9 @@ class LLMProviderProtocol(Protocol):
 # ── Module-level helpers (shared by both providers) ─────────────────
 
 
+_LEGACY_KEY_ENVS = ("OPENROUTER_API_KEY", "OPENAI_API_KEY")
+
+
 def _get_api_key(config: LLMConfig, profile: dict | None = None) -> str:
     """Resolve the API key for the configured endpoint.
 
@@ -84,10 +87,18 @@ def _get_api_key(config: LLMConfig, profile: dict | None = None) -> str:
     `api_key_env`, then the legacy `OPENROUTER_API_KEY` / `OPENAI_API_KEY`
     lookup for backward compatibility. If `api_key_env` is explicitly "" the
     empty string is returned without error — useful for local endpoints
-    (Ollama, llama.cpp server) that don't require auth.
+    (Ollama, llama.cpp server) that don't require auth. A profile with
+    `api_key_fallback: false` never reads those two legacy variables.
     """
     if config.api_key_env == "":
         return ""
+    if profile and not profile.get("api_key_fallback", True):
+        for name in (config.api_key_env, profile["api_key_env"]):
+            if name and name not in _LEGACY_KEY_ENVS and (key := os.environ.get(name, "")):
+                return key
+        raise LLMError(
+            "no_provider_api_key", api_key_env=profile["api_key_env"] or config.api_key_env
+        )
     key = os.environ.get(config.api_key_env, "")
     if not key and profile and profile.get("api_key_env"):
         key = os.environ.get(profile["api_key_env"], "")
@@ -103,11 +114,14 @@ def _strip_model_prefix(model: str, base_url: str) -> str:
     """Apply the endpoint's model-prefix policy from its provider profile.
 
     'keep' (OpenRouter) routes on the full `vendor/model` string and only sheds
-    a redundant self-prefix (`openrouter/…`). 'strip' (the default for other
-    endpoints) sends the bare model name (e.g. 'minimax/MiniMax-M2.7' →
-    'MiniMax-M2.7').
+    a redundant self-prefix (`openrouter/…`). 'verbatim' (TrustedRouter) sends
+    the id untouched, because `trustedrouter/auto` is itself a model id. 'strip'
+    (the default for other endpoints) sends the bare model name (e.g.
+    'minimax/MiniMax-M2.7' → 'MiniMax-M2.7').
     """
     profile = profiles.resolve(base_url)
+    if profile.get("model_prefix") == "verbatim":
+        return model
     if profile.get("model_prefix") == "keep":
         self_prefix = f"{profile['name']}/"
         return model[len(self_prefix) :] if model.startswith(self_prefix) else model

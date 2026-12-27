@@ -835,6 +835,12 @@ class TestStripModelPrefix:
         result = _strip_model_prefix("gpt-4o", "https://openrouter.ai/api/v1")
         assert result == "gpt-4o"
 
+    @pytest.mark.parametrize("model", ["trustedrouter/auto", "anthropic/claude-sonnet-4.6"])
+    def test_trustedrouter_url_sends_model_id_as_written(self, model):
+        from mira.llm.provider import _strip_model_prefix
+
+        assert _strip_model_prefix(model, "https://api.trustedrouter.com/v1") == model
+
     def test_non_openrouter_url_strips_provider_prefix(self):
         from mira.llm.provider import _strip_model_prefix
 
@@ -868,6 +874,33 @@ class TestProfileHeaders:
         headers = provider._build_headers()
         assert headers["HTTP-Referer"] == "https://github.com/miracodeai/mira"
         assert headers["X-Title"] == "Mira Code Reviewer"
+
+    def test_trustedrouter_headers_use_its_own_key(self, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "other-router-key")
+        monkeypatch.setenv("TRUSTEDROUTER_API_KEY", "tr-test-key")
+        config = LLMConfig(model="m", base_url="https://api.trustedrouter.com/v1")
+        headers = LLMProvider(config)._build_headers()
+        assert headers["Authorization"] == "Bearer tr-test-key"
+        assert headers["HTTP-Referer"] == "https://github.com/miracodeai/mira"
+        assert headers["X-Title"] == "Mira Code Reviewer"
+
+    def test_trustedrouter_never_gets_another_providers_key(self, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "other-router-key")
+        monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+        monkeypatch.delenv("TRUSTEDROUTER_API_KEY", raising=False)
+        config = LLMConfig(model="m", base_url="https://api.trustedrouter.com/v1")
+        with pytest.raises(LLMError, match="Set TRUSTEDROUTER_API_KEY"):
+            LLMProvider(config)._build_headers()
+
+    def test_trustedrouter_honours_a_custom_key_variable(self, monkeypatch):
+        monkeypatch.setenv("TEAM_ROUTER_KEY", "team-key")
+        config = LLMConfig(
+            model="m",
+            base_url="https://api.trustedrouter.com/v1",
+            api_key_env="TEAM_ROUTER_KEY",
+        )
+        headers = LLMProvider(config)._build_headers()
+        assert headers["Authorization"] == "Bearer team-key"
 
     def test_other_endpoint_has_no_ranking_headers(self):
         provider = LLMProvider(LLMConfig(model="m", base_url="https://api.groq.com/openai/v1"))
