@@ -45,6 +45,9 @@ DEFAULT_PROFILE: dict = {
     # ``max_tokens``.
     "max_tokens_field": "max_tokens",
     "api_key_env": None,
+    # False when a key for another provider must never reach this endpoint:
+    # the OPENROUTER_API_KEY / OPENAI_API_KEY fallback is skipped.
+    "api_key_fallback": True,
     # "anthropic" when the endpoint forwards Anthropic ``cache_control``
     # breakpoints (OpenRouter). None leaves requests untouched.
     "prompt_caching": None,

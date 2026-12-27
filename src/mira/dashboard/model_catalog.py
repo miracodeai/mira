@@ -36,7 +36,9 @@ def active_backend(config: LLMConfig) -> str:
     if config.provider in {"codex-cli", "codex_cli", "codex"}:
         return "codex-cli"
     profile = profiles.resolve(config.base_url)
-    return "openrouter" if profile.get("name") == "openrouter" else "openai-compatible"
+    if profile.get("name") in {"openrouter", "trustedrouter"}:
+        return profile["name"]
+    return "openai-compatible"
 
 
 def _norm(model_id: str) -> str:
@@ -46,11 +48,11 @@ def _norm(model_id: str) -> str:
 
 
 async def _fetch_openai_style(config: LLMConfig, tools_only: bool) -> list[dict]:
-    """GET {base_url}/models. With tools_only (OpenRouter), keep only
-    tool-calling models — Mira's review pass needs tool calling."""
+    """GET {base_url}/models. With tools_only (OpenRouter, TrustedRouter),
+    keep only tool-calling models — Mira's review pass needs tool calling."""
     headers = {}
     try:
-        key = _get_api_key(config)
+        key = _get_api_key(config, profiles.resolve(config.base_url))
     except Exception as exc:
         logger.warning("Could not retrieve API key for model catalog fetch: %s", exc)
         key = ""
@@ -121,7 +123,7 @@ async def fetch_catalog(config: LLMConfig) -> list[dict] | None:
         try:
             if backend == "bedrock":
                 models = await asyncio.to_thread(_fetch_bedrock_sync, config)
-            elif backend == "openrouter":
+            elif backend in {"openrouter", "trustedrouter"}:
                 models = await _fetch_openai_style(config, tools_only=True)
             else:
                 models = await _fetch_openai_style(config, tools_only=False)
@@ -139,8 +141,10 @@ def build_options(backend: str, dynamic: list[dict] | None, purpose: str) -> lis
     Dynamic-only models have unknown capabilities, so they're offered for both
     purposes. On a generic endpoint only its own list is trustworthy — registry
     ids are OpenRouter-style — so the registry is used there only as fallback.
+    TrustedRouter is treated the same way, since its ids differ from some of
+    the registry's.
     """
-    if backend == "openai-compatible" and dynamic is not None:
+    if backend in {"openai-compatible", "trustedrouter"} and dynamic is not None:
         options = [{**d, "recommended": False} for d in dynamic]
         options.sort(key=lambda m: m["label"].lower())
         return options

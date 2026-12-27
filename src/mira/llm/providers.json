@@ -15,6 +15,17 @@
     "prompt_caching": "anthropic"
   },
 
+  "trustedrouter": {
+    "base_url": "https://api.trustedrouter.com/v1",
+    "api_key_env": "TRUSTEDROUTER_API_KEY",
+    "api_key_fallback": false,
+    "model_prefix": "verbatim",
+    "extra_headers": {
+      "HTTP-Referer": "https://github.com/miracodeai/mira",
+      "X-Title": "Mira Code Reviewer"
+    }
+  },
+
   "deepseek": {
     "base_url": "https://api.deepseek.com/v1",
     "api_key_env": "DEEPSEEK_API_KEY",
