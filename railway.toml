@@ -3,7 +3,7 @@ builder = "nixpacks"
 nixpacksConfigPath = ""
 
 [build.dockerImage]
-image = "ghcr.io/mira-reviewer/mira:latest"
+image = "ghcr.io/miracodeai/mira:latest"
 
 [deploy]
 healthcheckPath = "/health"
