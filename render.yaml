@@ -3,7 +3,7 @@ services:
     name: mira
     runtime: image
     image:
-      url: ghcr.io/mira-reviewer/mira:latest
+      url: ghcr.io/miracodeai/mira:latest
     healthCheckPath: /health
     envVars:
       - key: MIRA_GITHUB_APP_ID
