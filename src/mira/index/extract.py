@@ -1,6 +1,6 @@
 """Language-agnostic symbol extractor using heuristic patterns.
 
-Finds functions/classes by name in Python, JS/TS, Go, Rust, Java.
+Finds functions/classes by name in Python, JS/TS, Go, Odin, Rust, Java.
 Handles decorators, indentation-based and brace-based scoping.
 """
 
@@ -21,6 +21,7 @@ _BRACE_LANGUAGES = {
     "tsx",
     "jsx",
     "go",
+    "odin",
     "rust",
     "rs",
     "java",
@@ -50,6 +51,15 @@ _JS_METHOD = re.compile(r"^(\s*)(?:async\s+)?(\w+)\s*\([^)]*\)\s*\{")
 # Go patterns
 _GO_FUNC = re.compile(r"^func\s+(?:\(\s*\w+\s+\*?(\w+)(?:\[[^\]]*\])?\s*\)\s+)?(\w+)\s*\(")
 _GO_TYPE = re.compile(r"^type\s+(\w+)\s+(struct|interface)\s*\{")
+
+# Odin patterns
+_ODIN_DECL = re.compile(
+    r"^\s*(?:@\([^)]*\)\s*)*(\w+)\s*::\s*(?:(?:inline|no_inline)\s+)?"
+    r"(proc|struct|enum|union)\b"
+)
+_ODIN_NON_CODE = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.DOTALL
+)
 
 # Rust patterns
 _RUST_FN = re.compile(r"^(\s*)(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")
@@ -192,8 +202,10 @@ def _extract_indentation_based(source: str) -> list[SymbolSpan]:
 def _extract_brace_based(source: str, language: str) -> list[SymbolSpan]:
     """Extract symbols from brace-based languages."""
     lang = language.lower().strip()
-    lines = source.splitlines()
+    if lang == "odin":
+        return _extract_odin(source)
 
+    lines = source.splitlines()
     if lang in ("go",):
         return _extract_go(lines)
     if lang in ("rust", "rs"):
@@ -304,6 +316,47 @@ def _extract_go(lines: list[str]) -> list[SymbolSpan]:
 
         i += 1
 
+    return symbols
+
+
+def _extract_odin(source: str) -> list[SymbolSpan]:
+    """Match named declarations while tracking body braces outside signatures."""
+    lines = source.splitlines()
+    # Preserve line numbers while hiding braces and declarations in literals/comments.
+    code = _ODIN_NON_CODE.sub(lambda m: " " + "\n" * m[0].count("\n"), source)
+    symbols: list[SymbolSpan] = []
+    depth = parens = 0
+    declaration = None
+    start = 0
+    for i, line in enumerate(code.splitlines()):
+        if not depth and not parens and line.strip() and not line.lstrip().startswith("{"):
+            # A procedure type or foreign declaration may have no body.
+            # Only carry a completed signature over to a standalone opening brace.
+            declaration = _ODIN_DECL.match(line)
+            start = i
+            while start and re.fullmatch(r"\s*@\(.*\)\s*", lines[start - 1]):
+                start -= 1
+        for ch in line:
+            if ch == "(":
+                parens += 1
+            elif ch == ")":
+                parens = max(0, parens - 1)
+            elif ch == "{" and not parens:
+                depth += 1
+            elif ch == "}" and not parens and depth:
+                depth -= 1
+                if depth == 0 and declaration:
+                    name, kind = declaration.groups()
+                    symbols.append(
+                        SymbolSpan(
+                            name=name,
+                            kind="function" if kind == "proc" else kind,
+                            start_line=start + 1,
+                            end_line=i + 1,
+                            source="\n".join(lines[start : i + 1]),
+                        )
+                    )
+                    declaration = None
     return symbols
 
 
