@@ -6,7 +6,8 @@ import re
 
 from mira.config import FilterConfig
 from mira.core.python_calls import SOURCE_PASS
-from mira.models import ReviewComment, Severity
+from mira.models import BotThreadRecord, ReviewComment, Severity
+from mira.providers.formatting import parse_bot_comment_metadata
 
 # Comments of one category anchored this close in the same file, whose text
 # overlaps this much, are one finding (the higher-ranked one is kept).
@@ -166,6 +167,29 @@ def filter_noise(
     urgent = [c for c in result if c.severity >= Severity.WARNING]
     low_priority = [c for c in result if c.severity < Severity.WARNING]
     return urgent + low_priority[: config.max_comments]
+
+
+def drop_repeated_findings(
+    comments: list[ReviewComment], open_threads: list[BotThreadRecord]
+) -> list[ReviewComment]:
+    """Match published findings conservatively when no fix verification ran."""
+    posted = set()
+    for thread in open_threads:
+        if thread.line <= 0:
+            continue
+        meta = parse_bot_comment_metadata(thread.body)
+        if meta["title"] and meta["category"] and meta["severity"]:
+            posted.add(
+                (thread.path, thread.line, meta["category"], meta["severity"], meta["title"])
+            )
+
+    # Multi-line GitHub threads are anchored at the end of the range.
+    return [
+        c
+        for c in comments
+        if (c.path, c.end_line or c.line, c.category, c.severity.name.lower(), c.title.strip())
+        not in posted
+    ]
 
 
 def drop_already_posted(

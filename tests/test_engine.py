@@ -1612,12 +1612,27 @@ class TestThreadResolution:
         assert resolved_ids == ["T1"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", ["open", "outdated", "resolved"])
     async def test_auto_resolve_disabled_skips_resolution(
         self,
+        state: str,
         sample_llm_response_text: str,
         provider_with_threads: AsyncMock,
     ):
-        """With auto_resolve_conversations off, no threads are fetched or resolved."""
+        """Read the round snapshot once without verifying or resolving threads."""
+        from mira.models import BotThreadRecord
+
+        provider_with_threads.get_all_bot_threads.return_value = [
+            BotThreadRecord(
+                thread_id="open",
+                path="src/utils.py",
+                line=16,
+                body="**Security issue**  \n🛑 Blocker — must fix before merge\n\n"
+                "**Use of eval() for parsing config**\n\nEarlier wording.",
+                is_resolved=state == "resolved",
+                is_outdated=state == "outdated",
+            )
+        ]
         llm = MagicMock(spec=LLMProvider)
         llm.count_tokens = MagicMock(return_value=100)
         llm.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -1630,6 +1645,7 @@ class TestThreadResolution:
 
         config = MiraConfig()
         config.review.auto_resolve_conversations = False
+        config.review.self_critique = False
         engine = ReviewEngine(
             config=config, llm=llm, provider=provider_with_threads, bot_name="mira"
         )
@@ -1639,8 +1655,15 @@ class TestThreadResolution:
         provider_with_threads.get_unresolved_bot_threads.assert_not_awaited()
         provider_with_threads.resolve_threads.assert_not_awaited()
         assert result.thread_decisions == []
-        # Review itself still completed.
+        provider_with_threads.get_all_bot_threads.assert_awaited_once()
         provider_with_threads.post_review.assert_awaited_once()
+        assert result.comments
+        repeated = any(c.path == "src/utils.py" and c.line == 16 for c in result.comments)
+        assert repeated == (state != "open")
+        dropped = any(
+            entry["stage"] == "already_posted" and entry["line"] == 16 for entry in result.audit
+        )
+        assert dropped == (state == "open")
 
     @pytest.mark.asyncio
     async def test_full_flow_passes_full_file_for_small_files(
