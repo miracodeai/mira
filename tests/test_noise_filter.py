@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from mira.config import FilterConfig
-from mira.core.noise_filter import _is_duplicate, _jaccard_similarity, filter_noise
-from mira.models import ReviewComment, Severity
+from mira.core.noise_filter import (
+    _is_duplicate,
+    _jaccard_similarity,
+    drop_repeated_findings,
+    filter_noise,
+)
+from mira.models import BotThreadRecord, ReviewComment, Severity
+from mira.providers.formatting import format_comment_body
 
 
 def _make_comment(
@@ -446,3 +454,19 @@ class TestNearLineDedup:
         ]
         result = filter_noise(comments, FilterConfig(confidence_threshold=0.0))
         assert len(result) == 2
+
+
+def test_read_only_dedup_preserves_distinct_findings_on_the_same_line():
+    original = _make_comment(line=6, title="Reject empty item lists")
+    thread = BotThreadRecord("id", original.path, 6, format_comment_body(original), False)
+    fresh = [
+        replace(original, title="Reject invalid item counts"),
+        replace(original, category="performance"),
+        replace(original, severity=Severity.BLOCKER),
+        replace(original, path="another.py"),
+        replace(original, line=7),
+    ]
+    retry = replace(original, body="Rephrased explanation")
+    assert drop_repeated_findings([retry, *fresh], [thread]) == fresh
+    assert drop_repeated_findings([replace(retry, line=5, end_line=6)], [thread]) == []
+    assert drop_repeated_findings([retry], [replace(thread, body="Edited comment")]) == [retry]

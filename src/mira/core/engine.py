@@ -20,7 +20,7 @@ from mira.core.context import expand_context
 from mira.core.diff_parser import parse_diff
 from mira.core.ensemble import merge_ensemble_runs
 from mira.core.file_filter import filter_files
-from mira.core.noise_filter import drop_already_posted, filter_noise
+from mira.core.noise_filter import drop_already_posted, drop_repeated_findings, filter_noise
 from mira.core.passes import (
     agentic_review_loop,
     cap_review_summary,
@@ -1134,6 +1134,9 @@ class ReviewEngine:
                 pr_title=pr_info.title,
                 pr_description=pr_info.description,
                 existing_comments=unresolved_threads or None,
+                read_only_threads=(
+                    None if self.config.review.auto_resolve_conversations else open_threads
+                ),
                 on_walkthrough_ready=_on_walkthrough_ready,
                 review_round=review_round,
                 resolved_threads=resolved_thread_dicts or None,
@@ -1594,6 +1597,7 @@ class ReviewEngine:
         team_conventions: str = "",
         walkthrough_diff_text: str | None = None,
         local_snapshot: GitSnapshot | None = None,
+        read_only_threads: list[BotThreadRecord] | None = None,
     ) -> ReviewResult:
         """Core review pipeline.
 
@@ -2402,6 +2406,13 @@ class ReviewEngine:
                 }
             )
         all_comments = verified_comments + [classify_severity(c) for c in all_comments]
+
+        # Exclude exact repeats before the per-line and review limits can
+        # displace a different finding. No thread verification or writes.
+        if read_only_threads:
+            before_repeats = all_comments
+            all_comments = drop_repeated_findings(all_comments, read_only_threads)
+            _audit_stage(audit, "already_posted", before_repeats, all_comments)
 
         final_comments = filter_noise(
             all_comments,
