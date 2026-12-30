@@ -85,6 +85,8 @@ class LLMConfig(BaseModel):
     # (env vars, instance profile, ECS task role, SSO).
     region: str = "us-east-1"
     aws_profile: str | None = None
+    # Deployment-wide across providers, reviews and indexing. Unset is unlimited.
+    max_concurrent_requests: int | None = Field(default=None, ge=1, le=1024, strict=True)
     # Retry and timeout configuration for LLM calls.
     # Defaults match the previous hardcoded values to preserve existing behavior.
     max_retries: int = Field(default=3, ge=1)
@@ -465,6 +467,7 @@ _DEPLOYMENT_ONLY_LLM_KEYS = frozenset(
     {
         "provider",
         "include_author_metadata",
+        "max_concurrent_requests",
         "codex_command",
         "codex_home",
         "codex_sandbox",

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from contextlib import suppress
 from typing import ClassVar
 
 from tenacity import (
@@ -15,6 +17,7 @@ from tenacity import (
 
 from mira.config import LLMConfig
 from mira.exceptions import LLMError, StructuredOutputError
+from mira.llm.concurrency import request_slot
 from mira.llm.tool_schemas import SUBMIT_REVIEW_TOOL, SUBMIT_WALKTHROUGH_TOOL
 
 logger = logging.getLogger(__name__)
@@ -30,8 +33,34 @@ _JSON_RESPONSE_TOOL = {
 }
 
 
-class _BedrockThrottlingError(Exception):
-    """Wrapper for Bedrock throttling/availability errors to target retries."""
+class _BedrockTransientError(Exception):
+    """Retryable failure of a single Converse attempt."""
+
+
+def _retryable_sdk_error(error: Exception) -> bool:
+    from botocore.exceptions import ClientError
+    from botocore.retries.standard import (
+        RetryContext,
+        ThrottledRetryableChecker,
+        TransientRetryableChecker,
+    )
+
+    # Let Botocore classify service codes and transport failures while
+    # Tenacity owns the attempt budget and sleeps outside the request slot.
+    response = error.response if isinstance(error, ClientError) else None
+    context = RetryContext(attempt_number=1, parsed_response=response, caught_exception=error)
+    checkers = (ThrottledRetryableChecker(), TransientRetryableChecker())
+    if any(checker.is_retryable(context) for checker in checkers):
+        return True
+    if response is None:
+        return False
+
+    # ClientError exposes the status in metadata, without the HTTP response.
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return status in {429, 500, 502, 503, 504} or context.get_error_code() in {
+        "InternalServerException",
+        "ModelNotReadyException",
+    }
 
 
 def _openai_tool_to_bedrock(tool: dict) -> dict:
@@ -140,7 +169,15 @@ class BedrockProvider:
             profile_name=config.aws_profile,
             region_name=config.region,
         )
-        self._client = session.client("bedrock-runtime")
+        if config.max_concurrent_requests is None:
+            self._client = session.client("bedrock-runtime")
+        else:
+            from botocore.config import Config
+
+            # Leave retry backoff to Tenacity, outside the permit.
+            self._client = session.client(
+                "bedrock-runtime", config=Config(retries={"total_max_attempts": 1})
+            )
         self.total_prompt_tokens = 0
         self.total_completion_tokens = 0
         logger.info(
@@ -157,7 +194,7 @@ class BedrockProvider:
                 max=self.config.retry_max_wait,
                 jitter=2,
             ),
-            retry=retry_if_exception_type(_BedrockThrottlingError),
+            retry=retry_if_exception_type(_BedrockTransientError),
             reraise=True,
         )
         self._call_converse = self._retry(self._call_converse)
@@ -182,8 +219,6 @@ class BedrockProvider:
         max_tokens: int | None = None,
     ) -> dict:
         """Call Bedrock Converse API via thread executor."""
-        import asyncio
-
         system, conversation = _messages_to_bedrock(messages)
 
         max_out = max_tokens if max_tokens is not None else self.config.max_tokens
@@ -219,9 +254,8 @@ class BedrockProvider:
 
         logger.debug("Bedrock request: model=%s, messages=%d", model, len(conversation))
 
-        loop = asyncio.get_running_loop()
         try:
-            response = await loop.run_in_executor(None, lambda: self._client.converse(**kwargs))
+            response = await self._send_converse(kwargs)
         except Exception as e:
             self._handle_api_error(e, model)
             raise  # unreachable, but satisfies type checkers
@@ -242,19 +276,38 @@ class BedrockProvider:
 
         return response
 
+    async def _send_converse(self, kwargs: dict) -> dict:
+        limit = self.config.max_concurrent_requests
+        async with request_slot(limit):
+            loop = asyncio.get_running_loop()
+            call = loop.run_in_executor(None, lambda: self._client.converse(**kwargs))
+            if limit is None:
+                return await call
+            # Cancellation cannot stop a running SDK thread. Keep its slot
+            # until it finishes, then propagate the original cancellation.
+            try:
+                return await asyncio.shield(call)
+            except asyncio.CancelledError:
+                drain = asyncio.gather(call, return_exceptions=True)
+                while not drain.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.shield(drain)
+                raise
+
     def _handle_api_error(self, error: Exception, model: str) -> None:
         """Classify Bedrock errors and raise appropriate exceptions."""
         error_name = type(error).__name__
         error_msg = str(error)
 
-        # Throttling — retryable
-        if error_name in ("ThrottlingException", "ServiceUnavailableException"):
-            logger.warning("Bedrock throttled: model=%s, error=%s", model, error_msg)
-            raise _BedrockThrottlingError(error_msg) from error
-
-        if "ThrottlingException" in error_msg or "Too many requests" in error_msg:
-            logger.warning("Bedrock throttled: model=%s, error=%s", model, error_msg)
-            raise _BedrockThrottlingError(error_msg) from error
+        # Only take over SDK retries when the client has been limited to one attempt.
+        if (
+            error_name in ("ThrottlingException", "ServiceUnavailableException")
+            or "ThrottlingException" in error_msg
+            or "Too many requests" in error_msg
+            or (self.config.max_concurrent_requests is not None and _retryable_sdk_error(error))
+        ):
+            logger.warning("Transient Bedrock error: model=%s, error=%s", model, error_msg)
+            raise _BedrockTransientError(error_msg) from error
 
         # Access denied — not retryable, clear message
         if "AccessDeniedException" in error_msg:
