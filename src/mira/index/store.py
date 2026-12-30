@@ -9,7 +9,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
@@ -2190,3 +2190,80 @@ def list_learned_rules_org_wide_sqlite(limit: int = 500, status: str | None = No
             continue
     rows.sort(key=lambda r: -(r["updated_at"] or 0.0))
     return rows[:limit]
+
+
+def latest_github_outcome(owner: str, repo: str, number: int) -> str:
+    """Read only the newest event, without creating an index on a skipped webhook."""
+    url = os.environ.get("DATABASE_URL", "")
+    if url.startswith(("postgresql://", "postgres://")):
+        from mira.index.pg_store import _pg_cursor
+
+        with _pg_cursor(url) as cur:
+            cur.execute(
+                "SELECT outcome_json FROM review_events WHERE owner=%s AND repo=%s "
+                "AND pr_number=%s ORDER BY id DESC LIMIT 1",
+                (owner, repo, number),
+            )
+            row = cur.fetchone()
+    else:
+        path = Path(os.environ.get("MIRA_INDEX_DIR", _INDEX_DIR)) / owner / f"{repo}.db"
+        if not path.is_file():
+            return ""
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                "SELECT outcome_json FROM review_events WHERE pr_number=? ORDER BY id DESC LIMIT 1",
+                (number,),
+            ).fetchone()
+    return row[0] if row else ""
+
+
+@contextmanager
+def github_walkthrough_lock(owner: str, repo: str, number: int) -> Iterator[None]:
+    """Serialize GitHub read/edit pairs with normal walkthrough edits across workers."""
+    url = os.environ.get("DATABASE_URL", "")
+    if url.startswith(("postgresql://", "postgres://")):
+        from mira.index.pg_store import _index_transaction
+
+        with _index_transaction(url) as conn:
+            key = json.dumps(["walkthrough", owner.lower(), repo.lower(), number])
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+            yield
+        return
+
+    # A separate lock file keeps the index writable during GitHub I/O.
+    directory = Path(os.environ.get("MIRA_INDEX_DIR", _INDEX_DIR))
+    if not directory.exists():
+        # No local review history to reconcile (e.g. a standalone CLI run).
+        yield
+        return
+    # GitHub repository names are case insensitive, including in manual PR URLs.
+    path = directory / f".{owner.lower()}.{repo.lower()}.walkthrough.lock"
+    with closing(sqlite3.connect(path, timeout=30)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        yield
+
+
+def clear_pending_walkthrough(
+    owner: str, repo: str, number: int, original: str, updated: str
+) -> None:
+    """Only acknowledge the exact run we repaired, even if another review just finished."""
+    url = os.environ.get("DATABASE_URL", "")
+    if url.startswith(("postgresql://", "postgres://")):
+        from mira.index.pg_store import _pg_cursor
+
+        with _pg_cursor(url) as cur:
+            cur.execute(
+                "UPDATE review_events SET outcome_json=%s WHERE owner=%s AND repo=%s "
+                "AND pr_number=%s AND outcome_json=%s",
+                (updated, owner, repo, number, original),
+            )
+    else:
+        path = Path(os.environ.get("MIRA_INDEX_DIR", _INDEX_DIR)) / owner / f"{repo}.db"
+        with (
+            closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True)) as conn,
+            conn,
+        ):
+            conn.execute(
+                "UPDATE review_events SET outcome_json=? WHERE pr_number=? AND outcome_json=?",
+                (updated, number, original),
+            )
