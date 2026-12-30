@@ -44,7 +44,7 @@ from mira.exceptions import (
     ReviewDeliveryError,
     StructuredOutputError,
 )
-from mira.index.context import SourceFetcher, build_code_context
+from mira.index.context import SourceFetcher, SourceSnippet, build_code_context
 from mira.index.manifests import _is_lockfile_path, is_manifest
 from mira.index.store import IndexStore
 from mira.llm.prompts.review import (
@@ -1751,6 +1751,9 @@ class ReviewEngine:
         verify_python = (
             self.config.review.python_call_verification and self.config.review.code_context
         )
+        snippets: set[SourceSnippet] | None = None
+        if self.config.review.self_critique and self.config.review.code_context:
+            snippets = set()
 
         async def _build_context() -> str:
             nonlocal python_source
@@ -1772,6 +1775,7 @@ class ReviewEngine:
                         changed_paths=changed_paths,
                         store=store,
                         token_budget=self.config.review.context_token_budget,
+                        snippets=snippets,
                         source_fetcher=source_fetcher,
                     )
                     doc_context = store.get_all_review_context_text()
@@ -1816,6 +1820,7 @@ class ReviewEngine:
                                 repo_tree=tree_paths,
                                 char_budget=(self.config.review.context_token_budget * 4),
                                 enable_java_go=self.config.review.jit_java_go,
+                                snippets=snippets,
                             )
                             if jit:
                                 ctx = ctx + "\n\n" + jit
@@ -1851,6 +1856,8 @@ class ReviewEngine:
                     store.close()
                     return ctx
             except Exception as exc:
+                if snippets is not None:
+                    snippets.clear()
                 logger.warning("Code context lookup failed, continuing without: %s", exc)
             return ""
 
@@ -2067,6 +2074,7 @@ class ReviewEngine:
                         executor = AgenticToolExecutor(
                             source_fetcher=source_fetcher,
                             repo_tree=list(repo_tree),
+                            snippets=snippets,
                             changed_paths=[f.path for f in filtered],
                         )
                         loop_result = await agentic_review_loop(
@@ -2242,6 +2250,7 @@ class ReviewEngine:
                 return AgenticToolExecutor(
                     source_fetcher=source_fetcher,
                     repo_tree=list(repo_tree),
+                    snippets=snippets,
                     changed_paths=[f.path for f in filtered],
                 )
 
@@ -2442,6 +2451,8 @@ class ReviewEngine:
                     custom_rules=custom_rules or None,
                     indexing_llm=self.indexing_llm,
                     diff_files=critique_files,
+                    code_context=snippets,
+                    context_char_budget=self.config.review.context_token_budget * 4,
                     audit=audit,
                     held_back=held_back,
                 )

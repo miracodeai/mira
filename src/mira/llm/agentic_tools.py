@@ -17,7 +17,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-from mira.index.context import SourceFetcher
+from mira.index.context import SourceFetcher, SourceSnippet
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +273,7 @@ class AgenticToolExecutor:
     bytes_used: int = 0
     _content_cache: dict[str, str | None] = field(default_factory=dict)
     call_log: list[dict] = field(default_factory=list)
+    snippets: set[SourceSnippet] | None = field(default=None, repr=False)
     # Skip-filtered tree and its pattern-independent ranking, built on first grep.
     _scannable: list[str] | None = field(default=None, repr=False)
     _base_scores: dict[str, int] | None = field(default=None, repr=False)
@@ -355,17 +356,20 @@ class AgenticToolExecutor:
         line_cut = False
         for i in range(first, last + 1):
             text = f"{i:>5}  {lines[i - 1]}"
+            if used + len(text) + 1 > _MAX_FILE_BYTES and numbered:
+                break
             if len(text) > _MAX_FILE_BYTES:
                 # A single minified/generated line can exceed the whole window.
                 text = text[:_MAX_FILE_BYTES] + "…"
                 line_cut = True
-            if used + len(text) + 1 > _MAX_FILE_BYTES and numbered:
-                break
             numbered.append(text)
             used += len(text) + 1
             shown_last = i
             if line_cut:
                 break
+
+        if self.snippets is not None and not line_cut:
+            self.snippets.add((path, first, "\n".join(lines[first - 1 : shown_last])))
 
         suffix = ""
         if shown_last < last or line_cut:
@@ -451,6 +455,8 @@ class AgenticToolExecutor:
                     snippet = line.strip()
                     if len(snippet) > _MAX_GREP_BYTES_PER_HIT:
                         snippet = snippet[:_MAX_GREP_BYTES_PER_HIT] + "…"
+                    if self.snippets is not None:
+                        self.snippets.add((cand, lineno, snippet))
                     hits.append(f"{cand}:{lineno}: {snippet}")
                     if len(hits) >= _MAX_GREP_HITS:
                         break

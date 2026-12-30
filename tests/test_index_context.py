@@ -145,3 +145,34 @@ class TestBuildCodeContext:
                 pytest.fail(
                     "Changed file src/db/models.py should not appear in Related Files section"
                 )
+
+
+async def test_critique_reuses_indexed_caller_source(populated_store):
+    from unittest.mock import AsyncMock
+
+    caller = "def handle_request(token):\n    return authenticate(token)"
+    fetcher = AsyncMock()
+    fetcher.fetch.side_effect = {
+        "src/auth/service.py": "def authenticate(token, issuer):\n    pass",
+        "src/api/routes.py": caller,
+    }.get
+    context = set()
+    review = await build_code_context(
+        ["src/auth/service.py"],
+        populated_store,
+        source_fetcher=fetcher,
+        snippets=context,
+    )
+    assert caller in review
+    assert ("src/api/routes.py", 1, caller) in context
+    assert fetcher.fetch.await_count == 2
+
+    limited = set()
+    await build_code_context(
+        ["src/auth/service.py"],
+        populated_store,
+        token_budget=60,
+        source_fetcher=fetcher,
+        snippets=limited,
+    )
+    assert all(path != "src/api/routes.py" for path, _, _ in limited)
