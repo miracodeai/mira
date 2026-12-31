@@ -124,5 +124,11 @@
     "api_key_env": "FIREWORKS_API_KEY",
     "model_prefix": "strip",
     "max_tokens_field": "max_completion_tokens"
+  },
+
+  "quicksilverpro": {
+    "base_url": "https://api.quicksilverpro.io/v1",
+    "api_key_env": "QUICKSILVERPRO_API_KEY",
+    "model_prefix": "strip"
   }
 }
