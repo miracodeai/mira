@@ -248,3 +248,54 @@ class TestCodexCLIProvider:
 
         assert msg == {"content": "", "tool_calls": []}
         provider._run_codex.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["success", "disabled", "older", "invalid", "other", "concurrent", "failure"]
+)
+async def test_refresh_writeback(case, tmp_path, monkeypatch):
+    import json
+    import os
+
+    if os.name != "posix":
+        pytest.skip("POSIX advisory locks")
+    source = tmp_path / "auth.json"
+    tokens = {"account_id": "one", "access_token": "old", "refresh_token": "old"}
+    original = {"tokens": tokens, "last_refresh": "2025-01-01T00:00:00Z"}
+    source.write_text(json.dumps(original))
+    monkeypatch.setenv("MIRA_CODEX_PERSIST_REFRESH", "0" if case == "disabled" else "1")
+    provider = CodexCLIProvider(LLMConfig(provider="codex-cli", codex_home=str(tmp_path)))
+
+    async def spawn(*args, env, **kwargs):
+        runtime = Path(env["CODEX_HOME"]) / "auth.json"
+        updated = {**tokens, "access_token": "new", "refresh_token": "rotated"}
+        if case == "other":
+            updated["account_id"] = "two"
+        stamp = "2024-12-31T23:59:59Z" if case == "older" else "2025-01-01T00:00:00.123Z"
+        runtime.write_text(
+            "{"
+            if case == "invalid"
+            else json.dumps({"tokens": updated, "last_refresh": stamp, "extra": True})
+        )
+        if case == "concurrent":
+            source.write_text("{}")
+        proc = AsyncMock()
+        proc.returncode = int(case == "failure")
+        proc.communicate.return_value = (b'{"ok":true}', b"")
+        return proc
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
+    if case == "failure":
+        with pytest.raises(LLMError):
+            await provider._run_codex.__wrapped__(provider, "test")
+    else:
+        await provider._run_codex("test")
+    saved = json.loads(source.read_text())
+    if case in ("success", "failure"):
+        assert saved["tokens"]["refresh_token"] == "rotated"
+        assert "extra" not in saved
+        assert source.stat().st_mode & 0o777 == 0o600
+    else:
+        assert saved == ({} if case == "concurrent" else original)
+    assert list(tmp_path.iterdir()) == [source]

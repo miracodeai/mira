@@ -17,6 +17,7 @@ import shlex
 import signal
 import tempfile
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -41,6 +42,49 @@ _SAFE_ENV_KEYS = frozenset(
         "PATHEXT",
     }
 )
+
+
+def _persist_refresh(source: Path, runtime: Path, original: bytes) -> None:
+    """Publish only a newer refresh for the same login, without copying other CLI state."""
+    try:
+        import fcntl
+
+        if runtime.is_symlink() or source.is_symlink():
+            return
+        updated = runtime.read_bytes()
+        if updated == original:
+            return
+        old, new = json.loads(original), json.loads(updated)
+        account = old["tokens"]["account_id"]
+        tokens = new["tokens"]
+        if not account or tokens["account_id"] != account:
+            return
+        if not all(
+            isinstance(tokens.get(k), str) and tokens[k] for k in ("access_token", "refresh_token")
+        ):
+            return
+        refreshed = datetime.fromisoformat(new["last_refresh"])
+        if refreshed.tzinfo is None or (
+            old.get("last_refresh") and refreshed <= datetime.fromisoformat(old["last_refresh"])
+        ):
+            return
+        # Serialize cooperating writers. Re-open by name after locking because a
+        # concurrent invocation may already have replaced the original inode.
+        with source.open("rb") as current:
+            fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if source.read_bytes() != original:
+                return
+            old.update(tokens=tokens, last_refresh=new["last_refresh"])
+            with tempfile.NamedTemporaryFile(dir=source.parent, delete=False) as tmp:
+                name = Path(tmp.name)
+                try:
+                    tmp.write(json.dumps(old).encode())
+                    tmp.close()
+                    os.replace(name, source)
+                finally:
+                    name.unlink(missing_ok=True)
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("Could not persist Codex refresh (%s)", type(exc).__name__)
 
 
 class CodexCLIProvider:
@@ -149,6 +193,10 @@ class CodexCLIProvider:
             runtime_home = str(Path(tmpdir) / "runtime")
             Path(runtime_home).mkdir(mode=0o700)
             runtime_codex_home = self._prepare_codex_home(tmpdir)
+            runtime_auth = Path(runtime_codex_home) / "auth.json"
+            home = self.config.codex_home or os.environ.get("CODEX_HOME")
+            persist = home and os.environ.get("MIRA_CODEX_PERSIST_REFRESH") == "1"
+            original = runtime_auth.read_bytes() if persist else None
             cmd = self._command(output_path)
             logger.debug("Running Codex CLI provider: %s", shlex.join(cmd[:-1] + ["<stdin>"]))
             try:
@@ -177,6 +225,10 @@ class CodexCLIProvider:
             except BaseException:
                 await self._terminate_process_tree(proc)
                 raise
+
+            finally:
+                if original is not None and home:
+                    _persist_refresh(Path(home).expanduser() / "auth.json", runtime_auth, original)
 
             stdout_text = stdout.decode("utf-8", errors="replace")
             stderr_text = stderr.decode("utf-8", errors="replace")
