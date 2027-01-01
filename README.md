@@ -184,6 +184,14 @@ from the read-only mount into a private, writable temporary Codex home for each
 invocation. It launches Codex in an empty temporary workspace with a minimal
 environment, disables inherited shell environment variables and user/project
 rules, and enforces the read-only sandbox.
+
+For unattended POSIX deployments, set `MIRA_CODEX_PERSIST_REFRESH=1` and mount a
+dedicated Codex login directory read-write to retain refreshed OAuth tokens.
+Keep the default read-only mount for shared or interactive logins. Write-back
+requires a matching account, a newer refresh timestamp and an unchanged source.
+It runs even when a CLI request fails. Other temporary files are discarded.
+Use one active CLI invocation per login to avoid concurrent refresh requests.
+
 Provider choice, executable/auth paths, sandbox policy, and timeout are
 deployment-only settings; repository `.mira.yaml` files cannot override them.
 For one-shot `mira review` runs, `--config` is treated as untrusted by default.
