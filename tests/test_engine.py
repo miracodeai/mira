@@ -3598,3 +3598,53 @@ class TestOpenThreadKeyIssues:
             is_outdated=True,
         )
         assert _with_open_thread_issues([], [outdated]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["reviewed", "excluded", "changed", "wrong-run", "wrong-head"])
+async def test_forgejo_walkthrough_receipt(case, mock_llm, mock_provider, monkeypatch):
+    head = "a" * 40
+    monkeypatch.setenv("MIRA_RECEIPT_HEAD", "b" * 40 if case == "wrong-head" else head)
+    monkeypatch.setenv("MIRA_RECEIPT_RUN_ID", "bad" if case == "wrong-run" else "42")
+    pr = replace(mock_provider.get_pr_info.return_value, platform="forgejo", head_sha=head)
+    mock_provider.get_pr_info.return_value = pr
+    mock_provider.find_bot_comment.return_value = 7
+    path = "poetry.lock" if case == "excluded" else "example.py"
+    mock_provider.get_pr_diff.return_value = (
+        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1,2 @@\n line\n+new\n"
+    )
+    metadata = {
+        "head": {"sha": head},
+        "base": {"repo": {"id": 1}, "ref": "main"},
+        "merge_base": "base",
+        "changed_files": 1,
+    }
+    files = [{"filename": path, "additions": 1, "deletions": 0}]
+    mock_provider._pr = MagicMock(return_value="pr")
+    final = dict(metadata, merge_base="moved") if case == "changed" else metadata
+    mock_provider._request = AsyncMock(
+        side_effect=[
+            MagicMock(json=MagicMock(return_value=value)) for value in (metadata, files, [], final)
+        ]
+    )
+    engine = ReviewEngine(config=MiraConfig(), llm=mock_llm, provider=mock_provider)
+    if case == "changed":
+        with pytest.raises(RuntimeError, match="base or file count"):
+            await engine.review_pr(pr.url)
+        mock_provider.post_review.assert_not_awaited()
+    else:
+        await engine.review_pr(pr.url)
+    bodies = [c.args[2] for c in mock_provider.update_comment.await_args_list]
+    if case.startswith("wrong"):
+        mock_provider._request.assert_not_awaited()
+        assert all("mira-walkthrough-receipt" not in body for body in bodies)
+        return
+    assert "phase=pending" in bodies[0]
+    completed = [body for body in bodies if "phase=complete" in body]
+    if case == "changed":
+        assert not completed
+        return
+    assert len(completed) == 1
+    assert f"head={head} run=42 phase=complete" in completed[0]
+    counts = "reviewed=0 excluded=1" if case == "excluded" else "reviewed=1 excluded=0"
+    assert f"<!-- mira-coverage {counts} -->" in completed[0]
