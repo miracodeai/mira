@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from mira.core.git_snapshot import GitSnapshot
     from mira.llm.base import LLMProviderProtocol
+    from mira.providers.forgejo import ForgejoProvider
 
 from mira.analysis.severity import classify_severity
 from mira.config import MiraConfig
+from mira.core import review_coverage
 from mira.core.chunker import chunk_files
 from mira.core.context import expand_context
 from mira.core.diff_parser import parse_diff
@@ -83,6 +86,33 @@ from mira.review_outcome import DeliveryReceipt, DeliveryStatus, ReviewOutcome
 from mira.security.secrets_scan import scan_secrets
 
 logger = logging.getLogger(__name__)
+
+
+def _walkthrough_receipt_marker(pr_info: PRInfo, phase: str) -> str:
+    """Return a run-bound marker when the trusted workflow supplied one."""
+    head = os.environ.get("MIRA_RECEIPT_HEAD", "")
+    run = os.environ.get("MIRA_RECEIPT_RUN_ID", "")
+    if (
+        pr_info.platform == "forgejo"
+        and head == pr_info.head_sha
+        and re.fullmatch(r"[0-9a-f]{40}", head)
+        and re.fullmatch(r"[1-9][0-9]*", run)
+        and phase in {"pending", "complete"}
+    ):
+        return f"{WALKTHROUGH_MARKER}\n<!-- mira-walkthrough-receipt head={head} run={run} phase={phase} -->"
+    return WALKTHROUGH_MARKER
+
+
+def _with_walkthrough_receipt(
+    pr_info: PRInfo, markdown: str, phase: str, coverage: str = ""
+) -> str:
+    """Add the receipt exactly once while retaining Mira's legacy marker."""
+    marker = _walkthrough_receipt_marker(pr_info, phase)
+    if marker == WALKTHROUGH_MARKER or marker in markdown:
+        return markdown
+    if coverage:
+        marker += "\n" + coverage
+    return markdown.replace(WALKTHROUGH_MARKER, marker, 1)
 
 
 def _audit_drop(c: ReviewComment, stage: str, reason: str = "") -> dict:
@@ -625,20 +655,31 @@ class ReviewEngine:
     async def _post_placeholder_comment(self, pr_info: PRInfo) -> int | None:
         """Post an immediate 'Reviewing this PR...' comment and return its ID.
 
-        Uses the walkthrough marker so subsequent updates can swap in the
-        real walkthrough + review stats in place.
+        Uses the run-bound walkthrough marker so subsequent updates can swap
+        in the real walkthrough + review stats in place.
         """
         if not self.provider:
             return None
-        placeholder = f"{WALKTHROUGH_MARKER}\n## Mira PR Walkthrough\n\n*🔍 Reviewing this PR…*\n"
+        marker = _walkthrough_receipt_marker(pr_info, "pending")
+        placeholder = f"{marker}\n## Mira PR Walkthrough\n\n*🔍 Reviewing this PR…*\n"
+        # Keep updating Mira's established walkthrough comment across PR heads;
+        # the final receipt check, not this lookup, binds it to the current run.
         existing_id = await self.provider.find_bot_comment(pr_info, WALKTHROUGH_MARKER)
         if existing_id is not None:
             await self.provider.update_comment(pr_info, existing_id, placeholder)
             return existing_id
         await self.provider.post_comment(pr_info, placeholder)
-        return await self.provider.find_bot_comment(pr_info, WALKTHROUGH_MARKER)
+        return await self.provider.find_bot_comment(pr_info, marker)
 
-    async def _finalize_placeholder(self, pr_info: PRInfo, comment_id: int, reason: str) -> None:
+    async def _finalize_placeholder(
+        self,
+        pr_info: PRInfo,
+        comment_id: int,
+        reason: str,
+        *,
+        phase: str = "pending",
+        coverage: str = "",
+    ) -> None:
         """Replace the in-progress placeholder with a short final note.
 
         Keeps the PR from sitting on "Reviewing this PR…" when no walkthrough
@@ -646,7 +687,8 @@ class ReviewEngine:
         """
         if not self.provider:
             return
-        markdown = f"{WALKTHROUGH_MARKER}\n## Mira PR Walkthrough\n\n*{reason}*\n"
+        marker = _walkthrough_receipt_marker(pr_info, phase) + ("\n" + coverage if coverage else "")
+        markdown = f"{marker}\n## Mira PR Walkthrough\n\n*{reason}*\n"
         try:
             await self.provider.update_comment(pr_info, comment_id, markdown)
         except Exception as exc:
@@ -971,6 +1013,10 @@ class ReviewEngine:
                 logger.warning("Thread resolution failed, continuing: %s", exc)
                 return 0, 0, [], []
 
+        before_review = None
+        if _walkthrough_receipt_marker(pr_info, "pending") != WALKTHROUGH_MARKER:
+            forge = cast("ForgejoProvider", self.provider)
+            before_review = await review_coverage.revision(forge, pr_info)
         thread_result, diff_text = await _asyncio.gather(
             _resolve_threads(),
             self.provider.get_pr_diff(pr_info),
@@ -1005,7 +1051,9 @@ class ReviewEngine:
                     incremental_since=incremental_since,
                     pr_file_count=pr_file_count,
                 )
-                await self.provider.update_comment(pr_info, placeholder_id, markdown)
+                await self.provider.update_comment(
+                    pr_info, placeholder_id, _with_walkthrough_receipt(pr_info, markdown, "pending")
+                )
                 _walkthrough_result[0] = wt
             except Exception as exc:
                 logger.warning("Failed to post in-progress walkthrough: %s", exc)
@@ -1053,7 +1101,12 @@ class ReviewEngine:
         # Overlap detection keeps the full diff — its fingerprint must cover the
         # whole PR, not just the latest commits.
         full_diff_text = diff_text
-        if review_round >= 2 and pr_info.head_sha:
+        if before_review is not None:
+            diff_text, type_changes = await review_coverage.prepare_diff(
+                forge, pr_info, before_review, diff_text, parse_diff(diff_text).files
+            )
+            full_diff_text = diff_text
+        elif review_round >= 2 and pr_info.head_sha:
             try:
                 from mira.dashboard.api import _app_db
 
@@ -1142,6 +1195,22 @@ class ReviewEngine:
             )
             result.incremental_since = incremental_since
             result.pr_file_count = pr_file_count
+            coverage = ""
+            if before_review is not None:
+                files = parse_diff(full_diff_text).files
+                # Apply exclusion policy per file so max_files cannot hide a skipped path.
+                required = {f.path for f in files if filter_files([f], self.config.filter)}
+                coverage = await review_coverage.verify_coverage(
+                    forge,
+                    pr_info,
+                    before_review,
+                    files,
+                    required,
+                    result,
+                    type_changes,
+                    full_diff_text,
+                )
+
         except BaseException as exc:
             if overlap_task is not None:
                 overlap_task.cancel()
@@ -1182,7 +1251,11 @@ class ReviewEngine:
                             f"{self._format_failure_notice(exc)}\n\n"
                             "</details>\n"
                         )
-                    await self.provider.update_comment(pr_info, placeholder_id, failure_body)
+                    await self.provider.update_comment(
+                        pr_info,
+                        placeholder_id,
+                        _with_walkthrough_receipt(pr_info, failure_body, "pending"),
+                    )
                 except Exception as comment_exc:
                     logger.warning(
                         "Failed to update placeholder on review failure: %s", comment_exc
@@ -1326,12 +1399,19 @@ class ReviewEngine:
                     comment_id = placeholder_id
                     if comment_id is None:
                         comment_id = await self.provider.find_bot_comment(
-                            pr_info, WALKTHROUGH_MARKER
+                            pr_info, _walkthrough_receipt_marker(pr_info, "complete")
                         )
                     if comment_id is not None:
-                        await self.provider.update_comment(pr_info, comment_id, markdown)
+                        await self.provider.update_comment(
+                            pr_info,
+                            comment_id,
+                            _with_walkthrough_receipt(pr_info, markdown, "complete", coverage),
+                        )
                     else:
-                        await self.provider.post_comment(pr_info, markdown)
+                        await self.provider.post_comment(
+                            pr_info,
+                            _with_walkthrough_receipt(pr_info, markdown, "complete", coverage),
+                        )
                 except Exception as exc:
                     logger.warning("Failed to post walkthrough comment: %s", exc)
                     # The review itself finished; don't leave the placeholder
@@ -1361,12 +1441,24 @@ class ReviewEngine:
                     "</details>\n"
                 )
                 try:
-                    await self.provider.update_comment(pr_info, placeholder_id, markdown)
+                    await self.provider.update_comment(
+                        pr_info,
+                        placeholder_id,
+                        _with_walkthrough_receipt(pr_info, markdown, "pending"),
+                    )
                 except Exception as exc:
                     logger.warning("Failed to finalize walkthrough placeholder: %s", exc)
             else:
                 reason = result.skipped_reason or "Walkthrough was not generated."
-                await self._finalize_placeholder(pr_info, placeholder_id, reason)
+                await self._finalize_placeholder(
+                    pr_info,
+                    placeholder_id,
+                    reason,
+                    coverage=coverage,
+                    phase="complete"
+                    if coverage and result.skipped_reason == "All files matched exclusion rules"
+                    else "pending",
+                )
 
         if (
             self.config.review.pr_summary != "disable"

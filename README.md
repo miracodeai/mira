@@ -195,6 +195,31 @@ Mira disables ensemble sampling for this provider. The mounted OAuth session is
 still a sensitive deployment credential: use a dedicated Codex account/session
 and isolate the Mira container from unrelated host files and services.
 
+### Optional full-review receipts on Gitea
+
+For a single Forgejo-provider CLI review, set `MIRA_RECEIPT_HEAD` to the
+trusted 40-character lowercase PR head SHA and `MIRA_RECEIPT_RUN_ID` to a
+positive decimal workflow run ID. A matching pair requests a full diff on
+every round. This can increase token usage. Leave both unset for normal
+incremental reviews. Do not set them globally on a shared server.
+
+The guard requires Gitea-compatible PR metadata, paginated file counts and
+content endpoints. It checks the merge base, paths, line counts and review
+outcome before publishing a completion marker. Some file type changes require
+local Git. Unsupported or incomplete responses can fail the review.
+
+A required check should read back the trusted bot's walkthrough, verify the
+head and run, and require both markers immediately after the walkthrough marker:
+
+```html
+<!-- mira-walkthrough-receipt head=0123456789abcdef0123456789abcdef01234567 run=42 phase=complete -->
+<!-- mira-coverage reviewed=3 excluded=1 -->
+```
+
+Missing, mismatched or pending receipts must fail the check. Validate the
+current head again before merging. Coverage alone says nothing about the
+severity of findings or delivery of inline comments.
+
 ## Configuration
 
 `mira.yaml` (loaded via `--config`) holds deployment-wide defaults. Drop a `.mira.yaml` in any repo — or use the dashboard — to override per-repo; both deep-merge over `mira.yaml` for that repo only:
